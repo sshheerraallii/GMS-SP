@@ -104,8 +104,10 @@ class AuthServiceProvider extends ServiceProvider
          * Moderator, even though it shows bank details. That is a
          * recorded, intentional exception to view-guard-details.
          */
+        // V6-P4: Admin added (confirmed). This gate also covers shift Expense
+        // (see/edit) everywhere it is used, so Admin now sees expenses too.
         Gate::define('edit-guard-payments', function ($user) {
-            return $user->hasRole('Accountant');
+            return $user->hasAnyRole(['Accountant', 'Admin']);
         });
 
         /**

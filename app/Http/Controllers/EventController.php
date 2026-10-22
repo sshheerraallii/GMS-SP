@@ -539,7 +539,7 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
      * @param array                   $input   submitted row (keys shift_pay_rate / shift_charge_rate / shift_expense)
      * @param EventAssignmentSlot|null $old    the slot being replaced (same date + slot_no)
      */
-    private function resolveShiftMoney(Event $event, array $input, $old, $guardId, ?string $category): array
+    private function resolveShiftMoney(Event $event, array $input, $old, $guardId, ?string $category, bool $explicit = false): array
     {
         $sameGuard = $old && $guardId && (int) $old->guard_id === (int) $guardId;
         $keep = fn ($field) => ($sameGuard && $old->{$field} !== null && $old->{$field} !== '')
@@ -560,8 +560,11 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
             ? $this->cleanMoney($input['shift_expense'], 99999999.99)
             : $keep('expense');
 
-        // A swapped guard starts clean, whatever the form still holds.
-        if ($old && $old->guard_id && $guardId && (int) $old->guard_id !== (int) $guardId) {
+        // A swapped guard starts clean, whatever the form still holds — unless the
+        // caller (V6-P2 chaseup popup) re-set the boxes for the new guard itself.
+        // Fields this user may not change are still never carried over (keep()
+        // returns null for a different guard).
+        if (!$explicit && $old && $old->guard_id && $guardId && (int) $old->guard_id !== (int) $guardId) {
             return ['pay_rate' => null, 'charge_rate' => null, 'expense' => null];
         }
 
@@ -1241,11 +1244,18 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
         'shift1_postcode'     => 'nullable|string|max:255',
         'shift1_site_name'    => 'nullable|string|max:255',
         'shift1_site_address' => 'nullable|string|max:255',
+        // V6-P2 (chaseup Edit shift): explicit Active / Cancelled for the saved shift.
+        // Not sent by the event page, whose behaviour is unchanged.
+        'shift_status'      => 'nullable|in:active,cancelled',
+        // V6-P2: the submitted rates/expense were chosen for THIS guard (popup reset
+        // them on guard change), so keep them even when the guard was swapped.
+        'money_explicit'    => 'nullable|boolean',
     ]);
 
     $date = $validated['date'];
     $slotNo = (int) $validated['slot_no'];
     $guardId = $validated['guard_id'] ?? null;
+    $shiftStatus = $validated['shift_status'] ?? null;
 
     // V4-P5: a real guard always wins; a temp phone only lives on a guard-less slot.
     $tempPhone = $guardId ? null : $this->cleanTempPhone($validated['temp_phone'] ?? null);
@@ -1307,6 +1317,29 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
         }
     }
 
+    /*
+     * V6-P2: from the chaseup sheet, refuse a guard who already holds the exact
+     * same shift (same event, date, start, end) in another slot. The save below
+     * clears any shift sitting on the key it writes, so this would silently
+     * remove that other shift. A guard's second, different shift that day is fine.
+     */
+    if ($request->input('source') === 'chaseup' && $guardId && $startTime && $endTime) {
+        $clash = $event->assignmentSlots()
+            ->whereDate('date', $date)
+            ->where('slot_no', '!=', $slotNo)
+            ->where('guard_id', (int) $guardId)
+            ->whereRaw("TIME_FORMAT(start_time, '%H:%i') = ?", [substr((string) $startTime, 0, 5)])
+            ->whereRaw("TIME_FORMAT(end_time, '%H:%i') = ?", [substr((string) $endTime, 0, 5)])
+            ->exists();
+
+        if ($clash) {
+            return response()->json([
+                'message' => 'Validation error.',
+                'errors'  => ['guard_id' => ['This guard already has a shift on this event at exactly these times on this date.']],
+            ], 422);
+        }
+    }
+
     // Compose location; fall back to the existing slot's legacy location
     // when the 3 site fields are empty (grandfathering).
     $composed = $this->composeLocation($siteName, $sitePostcode, $siteAddress);
@@ -1321,10 +1354,11 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
         $validated,
         $oldSlot,
         $guardId,
-        $guardId ? SecurityGuard::query()->whereKey($guardId)->value('category') : null
+        $guardId ? SecurityGuard::query()->whereKey($guardId)->value('category') : null,
+        (bool) ($validated['money_explicit'] ?? false)
     );
 
-    DB::transaction(function () use ($event, $date, $slotNo, $guardId, $tempPhone, $startTime, $endTime, $breakHours, $location, $sitePostcode, $siteName, $siteAddress, $cancellationSnapshot, $money, $oldSlot) {
+    DB::transaction(function () use ($event, $date, $slotNo, $guardId, $tempPhone, $startTime, $endTime, $breakHours, $location, $sitePostcode, $siteName, $siteAddress, $cancellationSnapshot, $money, $oldSlot, $shiftStatus) {
         $event->assignmentSlots()->updateOrCreate(
             [
                 'event_id' => $event->id,
@@ -1408,6 +1442,34 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
         $event->guards()->sync($currentGuardIds);
 
         $this->restoreCancellations($event, $cancellationSnapshot);
+
+        /*
+         * V6-P2: explicit status from the chaseup Edit shift popup. Applied to the
+         * shift just written, after the snapshot restore, so a cancelled shift
+         * whose times or guard changed stays cancelled (keeping its original
+         * cancelled_at), and "Active" un-cancels it.
+         */
+        if ($shiftStatus !== null && $guardId && $startTime && $endTime) {
+            $newKey = $this->shiftKey($date, $guardId, $startTime, $endTime);
+            $oldKey = ($oldSlot && $oldSlot->guard_id && $oldSlot->start_time && $oldSlot->end_time)
+                ? $this->shiftKey($date, $oldSlot->guard_id, $oldSlot->start_time, $oldSlot->end_time)
+                : null;
+
+            $cancelledAt = null;
+            if ($shiftStatus === 'cancelled') {
+                $cancelledAt = $cancellationSnapshot[$newKey]
+                    ?? ($oldKey ? ($cancellationSnapshot[$oldKey] ?? null) : null)
+                    ?? now();
+            }
+
+            EventShift::query()
+                ->where('event_id', $event->id)
+                ->whereDate('date', $date)
+                ->where('guard_id', (int) $guardId)
+                ->whereRaw("TIME_FORMAT(start_time, '%H:%i') = ?", [substr((string) $startTime, 0, 5)])
+                ->whereRaw("TIME_FORMAT(end_time, '%H:%i') = ?", [substr((string) $endTime, 0, 5)])
+                ->update(['cancelled_at' => $cancelledAt]);
+        }
     });
 
     $newSlot = $event->assignmentSlots()
@@ -1431,6 +1493,7 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
             'end_time'    => $newSlot->end_time ? substr((string) $newSlot->end_time, 0, 5) : null,
             'break_hours' => $newSlot->break_hours !== null ? (float) $newSlot->break_hours : 0,
             'location'    => $newSlot->location,
+            'shift_status' => $shiftStatus,
         ],
         $request
     );

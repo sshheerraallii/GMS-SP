@@ -591,14 +591,14 @@
                 <div class="grid grid-cols-2 gap-3">
                     <div>
                         <label class="block text-xs font-semibold text-gray-600 mb-1">Start Time</label>
-                        <input type="time"
+                        <input type="text" inputmode="numeric" maxlength="8" placeholder="HH:MM" list="gms-times24" autocomplete="off" data-time24
                                class="w-full rounded border-gray-300"
                                x-model="form.shift1_start">
                     </div>
 
                     <div>
                         <label class="block text-xs font-semibold text-gray-600 mb-1">End Time</label>
-                        <input type="time"
+                        <input type="text" inputmode="numeric" maxlength="8" placeholder="HH:MM" list="gms-times24" autocomplete="off" data-time24
                                class="w-full rounded border-gray-300"
                                x-model="form.shift1_end">
                     </div>

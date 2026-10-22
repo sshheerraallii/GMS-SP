@@ -192,7 +192,7 @@
                                     <template x-if="line.kind === 'GUARD'">
                                         <div>
                                             <div class="flex items-center gap-2">
-                                                <input type="time"
+                                                <input type="text" inputmode="numeric" maxlength="8" placeholder="HH:MM" list="gms-times24" autocomplete="off" data-time24
                                                        class="w-full rounded-xl border-gray-300 focus:border-gray-900 focus:ring-gray-900"
                                                        :name="`lines[${idx}][shift_start]`"
                                                        x-model="line.shift_start"
@@ -200,7 +200,7 @@
 
                                                 <span class="text-gray-400">—</span>
 
-                                                <input type="time"
+                                                <input type="text" inputmode="numeric" maxlength="8" placeholder="HH:MM" list="gms-times24" autocomplete="off" data-time24
                                                        class="w-full rounded-xl border-gray-300 focus:border-gray-900 focus:ring-gray-900"
                                                        :name="`lines[${idx}][shift_end]`"
                                                        x-model="line.shift_end"

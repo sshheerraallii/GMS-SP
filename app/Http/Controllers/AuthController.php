@@ -40,7 +40,8 @@ class AuthController extends Controller
         ];
  
         if (Auth::attempt($credetials)) {
-            return redirect('/')->with('success', 'Login Success');
+            // V6-P3: everyone lands on the homepage after login.
+            return redirect()->route('home')->with('success', 'Login Success');
         }
  
         return back()->with('error', 'Error Email or Password');

@@ -277,7 +277,9 @@
                                             <div>
                                                 <label class="mb-0.5 block text-[10px] uppercase text-gray-400">Paid on</label>
                                                 <input type="date" name="paid_on" value="{{ $ev['payment']['paid_on'] }}"
+                                                       data-autofill-today
                                                        class="w-full rounded border border-gray-300 px-2 py-1 text-xs">
+                                                <p data-paid-warning class="mt-1 text-[10px] text-amber-700" style="display:none">Saving will mark this guard's invoice as paid.</p>
                                             </div>
                                             <div>
                                                 <label class="mb-0.5 block text-[10px] uppercase text-gray-400">Remarks</label>

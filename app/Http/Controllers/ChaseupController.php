@@ -51,6 +51,16 @@ class ChaseupController extends Controller
 
         $shifts = $query->get();
 
+        // V6-P2: the assignment slot behind each shift, matched on the stable
+        // business key (event, guard, start, end) — never shift_no or the id.
+        // Needed so a fully assigned row can be edited from the chaseup sheet.
+        $slotLookup = EventAssignmentSlot::query()
+            ->whereIn('event_id', $shifts->pluck('event_id')->unique()->values())
+            ->whereDate('date', $selectedDate)
+            ->whereNotNull('guard_id')
+            ->get()
+            ->keyBy(fn (EventAssignmentSlot $s) => $this->slotKey($s->event_id, $s->guard_id, $s->start_time, $s->end_time));
+
         // Notes are anchored to the assignment identity (event + date + guard), NOT the
         // event_shifts.id which is destroyed and recreated on every save. Build a lookup
         // for the selected date and resolve each shift's note from it.
@@ -65,7 +75,11 @@ class ChaseupController extends Controller
                 (int) $c->guard_id
             ));
 
-        $rows = $shifts->map(function (EventShift $shift) use ($chaseupLookup) {
+        // V6-P2: rate visibility follows the event assignment page.
+        $canSeeCharge  = \Illuminate\Support\Facades\Gate::allows('view-charge-rate');
+        $canSeeExpense = \Illuminate\Support\Facades\Gate::allows('edit-guard-payments');
+
+        $rows = $shifts->map(function (EventShift $shift) use ($chaseupLookup, $slotLookup, $canSeeCharge, $canSeeExpense) {
             $clientName = optional(optional($shift->event)->client)->name;
             $eventName  = optional($shift->event)->event_name;
 
@@ -103,8 +117,19 @@ class ChaseupController extends Controller
                 (int) $shift->guard_id
             ));
 
+            $slot = $slotLookup->get($this->slotKey($shift->event_id, $shift->guard_id, $shift->start_time, $shift->end_time));
+
             return [
                 'shift_id'           => (int) $shift->id,
+                // V6-P2: what the Edit shift popup needs.
+                'slot_no'            => $slot ? (int) $slot->slot_no : null,
+                'guard_id'           => $shift->guard_id ? (int) $shift->guard_id : null,
+                'site_name'          => $shift->site_name,
+                'site_postcode'      => $shift->site_postcode,
+                'site_address'       => $shift->site_address,
+                'shift_pay_rate'     => $slot?->pay_rate,
+                'shift_charge_rate'  => $canSeeCharge ? $slot?->charge_rate : null,
+                'shift_expense'      => $canSeeExpense ? $slot?->expense : null,
                 'date'               => optional($shift->date)->format('Y-m-d'),
                 'day'                => optional($shift->date)->format('l'),
                 'guard_name'         => optional($shift->securityGuard)->fullname,
@@ -149,7 +174,7 @@ class ChaseupController extends Controller
             || ($onWay !== null && $onWay !== '');
 
         if (!$noEmpties) {
-            $rows = $rows->concat($this->emptySlotRows($selectedDate, $clientId, $eventId))->values();
+            $rows = $rows->concat($this->emptySlotRows($selectedDate, $clientId, $eventId, $canSeeCharge, $canSeeExpense))->values();
         }
 
         if ($allOk !== null && $allOk !== '') {
@@ -189,10 +214,27 @@ class ChaseupController extends Controller
             ->orderBy('event_name')
             ->get();
 
-        $guards = DB::table('security_guards')
-            ->select('id', 'fullname')
+        // V6-P2: same guard list as the event assignment picker. Eloquent, so
+        // soft-deleted guards are excluded; mobile + city only for roles
+        // allowed to see guard personal details (never Moderator).
+        $guards = \App\Models\SecurityGuard::query()
+            ->select(array_merge(
+                ['id', 'fullname', 'license_number', 'share_code_expiry', 'category'],
+                \Illuminate\Support\Facades\Gate::allows('view-guard-details') ? ['phone_number', 'city'] : []
+            ))
             ->orderBy('fullname')
             ->get();
+
+        // Plain values for the popup; expiry as Y-m-d so no timezone shift can move the day.
+        $guardsForPopup = $guards->map(fn ($g) => array_filter([
+            'id'                => (int) $g->id,
+            'fullname'          => $g->fullname,
+            'license_number'    => $g->license_number,
+            'share_code_expiry' => $g->share_code_expiry ? $g->share_code_expiry->format('Y-m-d') : null,
+            'category'          => $g->category,
+            'phone_number'      => array_key_exists('phone_number', $g->getAttributes()) ? (string) ($g->phone_number ?? '') : null,
+            'city'              => array_key_exists('city', $g->getAttributes()) ? (string) ($g->city ?? '') : null,
+        ], fn ($v) => $v !== null))->values();
 
         // V4-P4: events running on the selected date, for the Add shift popup.
         $eventsOnDate = Event::query()
@@ -207,7 +249,44 @@ class ChaseupController extends Controller
             ])
             ->values();
 
+        /*
+         * V6-P2: what the assign / add / edit popup needs.
+         *  - eventRates: defaults the rate boxes are pre-filled with (same as
+         *    the event assignment page; charge rates only for view-charge-rate).
+         *  - guardsOnDate: event_id => guard ids already in a slot on this date
+         *    (unfiltered), so the popup can stop a guard being put on the same
+         *    event twice on one day.
+         */
+        $popupEventIds = $eventsOnDate->pluck('id')
+            ->merge($rows->pluck('event_id'))
+            ->filter()->map(fn ($id) => (int) $id)->unique()->values();
+
+        $eventRates = Event::query()
+            ->whereIn('id', $popupEventIds)
+            ->get(['id', 'pay_rate', 'pay_rate_sia', 'pay_rate_steward', 'charge_rate', 'charge_rate_sia', 'charge_rate_steward'])
+            ->mapWithKeys(fn (Event $e) => [(int) $e->id => array_filter([
+                'pay'            => $e->pay_rate,
+                'pay_sia'        => $e->pay_rate_sia,
+                'pay_steward'    => $e->pay_rate_steward,
+                'charge'         => $canSeeCharge ? $e->charge_rate : null,
+                'charge_sia'     => $canSeeCharge ? $e->charge_rate_sia : null,
+                'charge_steward' => $canSeeCharge ? $e->charge_rate_steward : null,
+            ], fn ($v) => $v !== null)]);
+
+        $guardsOnDate = EventAssignmentSlot::query()
+            ->whereIn('event_id', $popupEventIds)
+            ->whereDate('date', $selectedDate)
+            ->whereNotNull('guard_id')
+            ->get(['event_id', 'guard_id'])
+            ->groupBy('event_id')
+            ->map(fn ($g) => $g->pluck('guard_id')->map(fn ($id) => (int) $id)->unique()->values());
+
         return view('chaseup.index', [
+            'guardsForPopup' => $guardsForPopup,
+            'eventRates'     => $eventRates,
+            'guardsOnDate'   => $guardsOnDate,
+            'canSeeCharge'   => $canSeeCharge,
+            'canSeeExpense'  => $canSeeExpense,
             'eventsOnDate'   => $eventsOnDate,
             'canAssign'      => auth()->user()?->can('shifts.assign') ?? false,
             'rows'           => $rows,
@@ -227,11 +306,17 @@ class ChaseupController extends Controller
         ]);
     }
 
+    /** V6-P2: event|guard|HH:MM|HH:MM — the stable identity of an assigned shift on one date. */
+    private function slotKey($eventId, $guardId, $start, $end): string
+    {
+        return (int) $eventId . '|' . (int) $guardId . '|' . substr((string) $start, 0, 5) . '|' . substr((string) $end, 0, 5);
+    }
+
     /**
      * V4-P4: rows for required slots that have no usable shift yet — no
      * guard, or a guard without start/end times (no event_shifts row).
      */
-    private function emptySlotRows(string $date, $clientId, $eventId): Collection
+    private function emptySlotRows(string $date, $clientId, $eventId, bool $canSeeCharge = false, bool $canSeeExpense = false): Collection
     {
         $events = Event::query()
             ->with('client:id,name,color')
@@ -295,6 +380,10 @@ class ChaseupController extends Controller
                     'site_name'          => $slot?->site_name,
                     'site_postcode'      => $slot?->site_postcode,
                     'site_address'       => $slot?->site_address,
+                    // V6-P2: per-shift money already on the slot (gated like the event page).
+                    'shift_pay_rate'     => $slot?->pay_rate,
+                    'shift_charge_rate'  => $canSeeCharge ? $slot?->charge_rate : null,
+                    'shift_expense'      => $canSeeExpense ? $slot?->expense : null,
                     'client_name'        => $clientName,
                     'client_color'       => optional($event->client)->color,
                     'event_id'           => (int) $event->id,
@@ -411,7 +500,11 @@ class ChaseupController extends Controller
         }
 
         if ($field === 'reaching_time') {
-            $value = $value ? substr((string) $value, 0, 5) : null;
+            $value = $value ? substr(trim((string) $value), 0, 5) : null;
+            // V6-P1: 24-hour HH:MM only (the box is free text now).
+            if ($value !== null && !preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $value)) {
+                return response()->json(['message' => 'Reaching time must be 24-hour HH:MM, e.g. 07:30.'], 422);
+            }
         }
 
         if (in_array($field, ['reminder', 'all_ok_response', 'on_way_response', 'book_on', 'comments', 'approved_by', 'verified_by'], true)) {

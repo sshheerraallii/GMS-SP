@@ -504,5 +504,120 @@
     </script>
     @endauth
 
+    {{-- V6-P1: 24-hour time entry. Every time box is a text input with
+         data-time24; values are normalised to HH:MM on leaving the box
+         ("730" -> 07:30, "19" -> 19:00, "7:30pm" -> 19:30). The list below
+         gives 5-minute suggestions; any exact minute can still be typed. --}}
+    <datalist id="gms-times24">
+        @for ($h = 0; $h < 24; $h++)
+            @for ($m = 0; $m < 60; $m += 5)
+                <option value="{{ sprintf('%02d:%02d', $h, $m) }}"></option>
+            @endfor
+        @endfor
+    </datalist>
+    <script>
+    (function () {
+        function normTime(raw) {
+            var s = String(raw == null ? '' : raw).trim().toLowerCase();
+            if (s === '') return '';
+            var ampm = null;
+            var mm = s.match(/^(.*?)\s*(am|pm|a|p)$/);
+            if (mm) { s = mm[1].trim(); ampm = mm[2].charAt(0); }
+            var h, m;
+            var sep = s.match(/^(\d{1,2})\s*[:.\s]\s*(\d{1,2})(?::\d{2})?$/);
+            if (sep) {
+                h = parseInt(sep[1], 10); m = parseInt(sep[2], 10);
+                if (sep[2].length === 1) m = m * 10;
+            } else if (/^\d{1,4}$/.test(s)) {
+                if (s.length <= 2) { h = parseInt(s, 10); m = 0; }
+                else if (s.length === 3) { h = parseInt(s.charAt(0), 10); m = parseInt(s.slice(1), 10); }
+                else { h = parseInt(s.slice(0, 2), 10); m = parseInt(s.slice(2), 10); }
+            } else {
+                return null;
+            }
+            if (ampm) {
+                if (h < 1 || h > 12) return null;
+                if (ampm === 'a' && h === 12) h = 0;
+                if (ampm === 'p' && h !== 12) h += 12;
+            }
+            if (isNaN(h) || isNaN(m) || h > 23 || m > 59) return null;
+            return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+        }
+        window.gmsNormTime = normTime;
+
+        function apply(el) {
+            var n = normTime(el.value);
+            if (n === null) {
+                el.classList.add('border-red-500', 'bg-red-50');
+                el.title = 'Use 24-hour time, e.g. 07:30 or 19:00';
+                return false;
+            }
+            el.classList.remove('border-red-500', 'bg-red-50');
+            el.removeAttribute('title');
+            if (n !== el.value) {
+                el.value = n;
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            return true;
+        }
+
+        // 'blur' in the capture phase reaches this document listener BEFORE the
+        // box's own @blur handler (e.g. the chaseup auto-save), so that handler
+        // always reads the normalised HH:MM. ('focusout' would fire too late.)
+        document.addEventListener('blur', function (e) {
+            if (e.target && e.target.matches && e.target.matches('input[data-time24]')) apply(e.target);
+        }, true);
+
+        document.addEventListener('submit', function (e) {
+            var bad = false;
+            e.target.querySelectorAll('input[data-time24]').forEach(function (el) {
+                if (!el.disabled && !apply(el)) bad = true;
+            });
+            if (bad) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                alert('Please enter times in 24-hour format, e.g. 07:30 or 19:00.');
+            }
+        }, true);
+    })();
+
+    // V6-P4: Paid On boxes (data-autofill-today). Clicking an EMPTY box fills
+    // today's date (UK date) — still editable; clearing it leaves it blank.
+    // Mouse/touch only, never on Tab, so tabbing through a row cannot record
+    // a payment by accident. A newly set date shows the "marks paid" warning.
+    (function () {
+        function ukToday() {
+            try {
+                return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+            } catch (e) {
+                var d = new Date();
+                return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+            }
+        }
+
+        function warn(el) {
+            var box = el.parentElement ? el.parentElement.querySelector('[data-paid-warning]') : null;
+            if (box) box.style.display = (el.value && el.value !== el.defaultValue) ? '' : 'none';
+        }
+
+        document.addEventListener('click', function (e) {
+            var el = e.target;
+            if (!el || !el.matches || !el.matches('input[data-autofill-today]') || el.disabled || el.readOnly) return;
+            if (!el.value) {
+                el.value = ukToday();
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            warn(el);
+        }, true);
+
+        ['input', 'change'].forEach(function (type) {
+            document.addEventListener(type, function (e) {
+                if (e.target && e.target.matches && e.target.matches('input[data-autofill-today]')) warn(e.target);
+            }, true);
+        });
+    })();
+    </script>
+
 </body>
 </html>

@@ -45,7 +45,8 @@ Route::middleware('auth')->group(function () {
     |--------------------------------------------------------------------------
     */
     Route::get('/', [SecurityGuardController::class, 'index'])->name('dashboard');
-    Route::get('/home', fn () => view('home'))->name('home');
+    // V6-P3: homepage = company-wide hours this month (all roles; no finance).
+    Route::get('/home', [\App\Http\Controllers\HomeController::class, 'index'])->name('home');
 
     /*
     |--------------------------------------------------------------------------
@@ -367,6 +368,12 @@ Route::middleware('auth')->group(function () {
                 ->whereNumber('event')
                 ->middleware('can:edit-guard-payments')
                 ->name('guardPayments.save');
+
+            // V6-P4: per-event bulk "mark all unpaid guards paid".
+            Route::post('/{event}/guard-payments/mark-all-paid', [EventGuardPaymentController::class, 'markAllPaid'])
+                ->whereNumber('event')
+                ->middleware('can:edit-guard-payments')
+                ->name('guardPayments.markAllPaid');
                 
 
             Route::get('/{event}', [EventController::class, 'show'])

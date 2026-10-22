@@ -17,6 +17,11 @@
         },
         selectedDate: @js($selectedDate),
         eventsOnDate: @js($eventsOnDate),
+        guards: @js($guardsForPopup),
+        eventRates: @js($eventRates),
+        guardsOnDate: @js($guardsOnDate),
+        canSeeCharge: @js($canSeeCharge),
+        canSeeExpense: @js($canSeeExpense),
     })"
     x-init="init()"
 >
@@ -251,6 +256,19 @@
                                     <div class="font-semibold text-gray-900">
                                         {{ $row['guard_name'] ?? '-' }}
                                     </div>
+                                    {{-- V6-P2: edit a fully assigned shift (guard, times, site, rates, status) --}}
+                                    @if($canAssign)
+                                        @if(!empty($row['slot_no']))
+                                            <button type="button"
+                                                    class="mt-1 block rounded border border-gray-400 bg-white px-2 py-0.5 text-[11px] font-semibold text-gray-800 hover:bg-gray-50"
+                                                    @click='openEdit(@json($row, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_HEX_TAG))'>
+                                                Edit shift
+                                            </button>
+                                        @else
+                                            <a href="{{ route('events.guards', $row['event_id']) }}" target="_blank"
+                                               class="mt-1 block text-[11px] text-gray-500 underline">Edit on event page</a>
+                                        @endif
+                                    @endif
                                     @endif
                                     @if(!empty($row['is_cancelled']))
                                         <span class="mt-1 inline-flex items-center rounded-full bg-red-200 px-2 py-0.5 text-[11px] font-semibold text-red-800">Cancelled</span>
@@ -353,7 +371,7 @@
 
                                 <td class="p-2 align-top">
                                     <input
-                                        type="time"
+                                        type="text" inputmode="numeric" maxlength="8" placeholder="HH:MM" list="gms-times24" autocomplete="off" data-time24
                                         class="w-full rounded-lg border px-3 py-2 text-sm {{ $missingReach ? 'border-red-300 bg-red-50' : '' }}"
                                         data-field="reaching_time"
                                         data-shift-id="{{ $row['shift_id'] }}"
@@ -459,29 +477,33 @@
         ></div>
     </div>
 
-    {{-- ADD / ASSIGN SHIFT MODAL (V4-P4) --}}
+    {{-- ADD / ASSIGN / EDIT SHIFT POPUP (V4-P4, reworked V6-P2: event-page guard picker, rates, status) --}}
     @if($canAssign)
     <template x-teleport="body">
         <div x-show="shiftModal.open" x-cloak x-transition.opacity
              class="fixed inset-0 z-[9999] flex items-center justify-center p-4"
              @keydown.escape.window="closeShiftModal()">
             <div class="absolute inset-0 bg-black/50" @click="closeShiftModal()"></div>
-            <div class="relative z-10 w-full max-w-lg rounded-2xl border border-gray-200 bg-white shadow-2xl" @click.stop>
-                <div class="flex items-center justify-between border-b px-5 py-4">
+            <div class="relative z-10 flex w-full max-w-2xl flex-col rounded-2xl border border-gray-200 bg-white shadow-2xl" style="max-height: 92vh;" @click.stop>
+                {{-- Header --}}
+                <div class="flex items-start justify-between gap-3 border-b px-5 py-4">
                     <div>
-                        <h3 class="text-base font-semibold text-gray-900" x-text="shiftModal.mode === 'add' ? 'Add new shift' : (shiftModal.guardId ? 'Complete shift' : 'Assign guard')"></h3>
-                        <p class="mt-0.5 text-xs text-gray-500" x-show="shiftModal.mode === 'assign'" x-text="shiftModal.eventLabel + ' · slot ' + shiftModal.slotNo + ' · ' + shiftModal.date"></p>
-                        <p class="mt-0.5 text-xs text-gray-500" x-show="shiftModal.mode === 'add'" x-text="'Adds one more required guard slot on ' + shiftModal.date"></p>
+                        <h3 class="text-base font-semibold text-gray-900" x-text="modalTitle()"></h3>
+                        <p class="mt-0.5 text-xs text-gray-500" x-show="shiftModal.mode !== 'add'"
+                           x-text="shiftModal.eventLabel + ' · ' + shiftModal.date + (shiftModal.slotNo ? ' · slot ' + shiftModal.slotNo : '')"></p>
+                        <p class="mt-0.5 text-xs text-gray-500" x-show="shiftModal.mode === 'add'"
+                           x-text="'Adds one more required guard slot on ' + shiftModal.date"></p>
                     </div>
                     <button type="button" @click="closeShiftModal()" class="rounded-lg border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50">Close</button>
                 </div>
 
-                <div class="space-y-3 px-5 py-4 text-sm">
+                <div class="flex-1 space-y-5 overflow-y-auto px-5 py-4 text-sm">
                     <div x-show="shiftModal.error" class="rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700" x-text="shiftModal.error"></div>
 
+                    {{-- 1. Event (add only) --}}
                     <div x-show="shiftModal.mode === 'add'">
-                        <label class="mb-1 block text-xs font-medium text-gray-600">Event</label>
-                        <select x-model="shiftModal.eventId" class="w-full rounded-lg border px-3 py-2 text-sm">
+                        <div class="mb-1 text-xs font-semibold uppercase tracking-wide text-gray-500">Event</div>
+                        <select x-model="shiftModal.eventId" @change="onModalEventChange()" class="w-full rounded-lg border px-3 py-2 text-sm">
                             <option value="">Select event…</option>
                             <template x-for="ev in config.eventsOnDate" :key="ev.id">
                                 <option :value="ev.id" x-text="ev.label"></option>
@@ -490,57 +512,142 @@
                         <p class="mt-1 text-[11px] text-gray-400" x-show="!config.eventsOnDate.length">No events run on this date.</p>
                     </div>
 
+                    {{-- 2. Guard --}}
                     <div>
-                        <label class="mb-1 block text-xs font-medium text-gray-600">Guard</label>
-                        <select x-model="shiftModal.guardId" class="w-full rounded-lg border px-3 py-2 text-sm">
-                            <option value="">Select guard…</option>
-                            @foreach($guards as $g)
-                                <option value="{{ $g->id }}">{{ $g->fullname }}</option>
-                            @endforeach
-                        </select>
+                        <div class="mb-1 text-xs font-semibold uppercase tracking-wide text-gray-500">Guard</div>
+
+                        {{-- Selected guard --}}
+                        <template x-if="shiftModal.guardId && !shiftModal.picking">
+                            <div class="flex items-start justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 p-3">
+                                <div class="min-w-0">
+                                    <div class="font-semibold text-gray-900" x-text="selectedGuard()?.fullname || 'Guard #' + shiftModal.guardId"></div>
+                                    <div class="mt-0.5 text-xs text-gray-600"
+                                         x-text="'Licence: ' + (selectedGuard()?.license_number || '—') + (selectedGuard()?.category ? '  ·  ' + selectedGuard().category : '')"></div>
+                                    <template x-if="selectedGuard() && selectedGuard().phone_number !== undefined">
+                                        <div class="text-xs text-gray-600" x-text="'Mobile: ' + (selectedGuard().phone_number || '—') + '  ·  City: ' + (selectedGuard().city || '—')"></div>
+                                    </template>
+                                    <div class="mt-1 text-[11px] font-medium text-amber-700" x-show="guardChanged() && shiftModal.mode === 'edit'">
+                                        Changing the guard: rates reset to the event rate and this row's chaseup notes stay with the previous guard.
+                                    </div>
+                                </div>
+                                <button type="button" @click="startPicking()" class="shrink-0 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50">Change</button>
+                            </div>
+                        </template>
+
+                        {{-- Picker (same list as the event assignment page) --}}
+                        <template x-if="!shiftModal.guardId || shiftModal.picking">
+                            <div class="rounded-xl border">
+                                <div class="border-b p-2">
+                                    <input type="text" x-ref="guardSearch" x-model="shiftModal.guardSearch"
+                                           placeholder="Search by name, licence, mobile or city"
+                                           class="w-full rounded-lg border px-3 py-2 text-sm">
+                                </div>
+                                <div class="max-h-64 divide-y overflow-y-auto">
+                                    <template x-for="g in modalGuards()" :key="'pg-' + g.id">
+                                        <button type="button"
+                                                class="flex w-full items-start justify-between gap-3 px-3 py-2 text-left"
+                                                :class="isModalGuardDisabled(g) ? 'cursor-not-allowed opacity-60' : 'hover:bg-gray-50'"
+                                                :disabled="isModalGuardDisabled(g)"
+                                                @click="pickGuard(g)">
+                                            <div class="min-w-0">
+                                                <div class="flex flex-wrap items-center gap-1 font-medium text-gray-900">
+                                                    <span x-text="g.fullname"></span>
+                                                    <span x-show="isGuardExpired(g)" class="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-semibold text-red-700">Expired</span>
+                                                    <span x-show="String(g.id) === String(shiftModal.origGuardId)" class="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-700">Current</span>
+                                                    <span x-show="isOnEventToday(g)" class="rounded-full bg-gray-200 px-2 py-0.5 text-[10px] font-semibold text-gray-700">On this event today</span>
+                                                </div>
+                                                <div class="text-xs text-gray-500"
+                                                     x-text="'Licence: ' + (g.license_number || '—') + (g.phone_number !== undefined ? '  ·  Mobile: ' + (g.phone_number || '—') + '  ·  City: ' + (g.city || '—') : '')"></div>
+                                                <div class="text-[11px] text-gray-400" x-show="g.share_code_expiry" x-text="'Share-code expiry: ' + g.share_code_expiry"></div>
+                                                <div class="text-[11px] text-red-600" x-show="isModalGuardDisabled(g)">Cannot be newly assigned: share code expired.</div>
+                                            </div>
+                                        </button>
+                                    </template>
+                                    <div class="px-3 py-4 text-center text-xs text-gray-400" x-show="!modalGuards().length">No guards match.</div>
+                                </div>
+                                <div class="flex justify-end border-t p-2" x-show="shiftModal.guardId && shiftModal.picking">
+                                    <button type="button" @click="shiftModal.picking = false" class="rounded-lg border px-3 py-1 text-xs text-gray-700 hover:bg-gray-50">Keep current guard</button>
+                                </div>
+                            </div>
+                        </template>
+
+                        {{-- Temp guard (not when editing an assigned shift) --}}
+                        <div class="mt-2" x-show="shiftModal.mode !== 'edit' && !shiftModal.guardId">
+                            <label class="mb-1 block text-xs font-medium text-gray-600">No guard yet? Temporary guard phone</label>
+                            <input type="text" x-model="shiftModal.tempPhone" maxlength="32"
+                                   placeholder="e.g. 07700 900123" class="w-full rounded-lg border px-3 py-2 text-sm">
+                            <p class="mt-1 text-[11px] text-gray-500">Not saved as a guard. Invoices and guard payments for this event stay blocked until a real guard replaces it.</p>
+                        </div>
                     </div>
 
+                    {{-- 3. Shift times --}}
                     <div>
-                        <label class="mb-1 block text-xs font-medium text-gray-600">or Temporary guard (phone only)</label>
-                        <input type="text" x-model="shiftModal.tempPhone" :disabled="!!shiftModal.guardId" maxlength="32"
-                               placeholder="e.g. 07700 900123" class="w-full rounded-lg border px-3 py-2 text-sm">
-                        <p class="mt-1 text-[11px] text-gray-500">Not saved as a guard. Invoices and guard payments for this event stay blocked until a real guard replaces it.</p>
-                    </div>
-
-                    <div class="grid grid-cols-3 gap-2">
-                        <div>
-                            <label class="mb-1 block text-xs font-medium text-gray-600">Start</label>
-                            <input type="time" x-model="shiftModal.start" class="w-full rounded-lg border px-2 py-2 text-sm">
-                        </div>
-                        <div>
-                            <label class="mb-1 block text-xs font-medium text-gray-600">End</label>
-                            <input type="time" x-model="shiftModal.end" class="w-full rounded-lg border px-2 py-2 text-sm">
-                        </div>
-                        <div>
-                            <label class="mb-1 block text-xs font-medium text-gray-600">Break (h)</label>
-                            <select x-model="shiftModal.breakHours" class="w-full rounded-lg border px-2 py-2 text-sm">
-                                <option value="0">0</option>
-                                <option value="0.25">0.25</option>
-                                <option value="0.5">0.5</option>
-                                <option value="0.75">0.75</option>
-                                <option value="1">1</option>
-                            </select>
+                        <div class="mb-1 text-xs font-semibold uppercase tracking-wide text-gray-500">Shift (24-hour)</div>
+                        <div class="grid grid-cols-3 gap-2">
+                            <div>
+                                <label class="mb-1 block text-xs font-medium text-gray-600">Start *</label>
+                                <input type="text" inputmode="numeric" maxlength="8" placeholder="HH:MM" list="gms-times24" autocomplete="off" data-time24 x-model="shiftModal.start" class="w-full rounded-lg border px-2 py-2 text-sm">
+                            </div>
+                            <div>
+                                <label class="mb-1 block text-xs font-medium text-gray-600">End *</label>
+                                <input type="text" inputmode="numeric" maxlength="8" placeholder="HH:MM" list="gms-times24" autocomplete="off" data-time24 x-model="shiftModal.end" class="w-full rounded-lg border px-2 py-2 text-sm">
+                            </div>
+                            <div>
+                                <label class="mb-1 block text-xs font-medium text-gray-600">Break</label>
+                                <select x-model="shiftModal.breakHours" class="w-full rounded-lg border px-2 py-2 text-sm">
+                                    <option value="0">No break</option>
+                                    <option value="0.25">15 min</option>
+                                    <option value="0.5">30 min</option>
+                                    <option value="0.75">45 min</option>
+                                    <option value="1">1 hour</option>
+                                </select>
+                            </div>
                         </div>
                     </div>
 
+                    {{-- 4. Site --}}
                     <div>
-                        <label class="mb-1 block text-xs font-medium text-gray-600">Site name</label>
-                        <input type="text" x-model="shiftModal.siteName" maxlength="255" class="w-full rounded-lg border px-3 py-2 text-sm">
+                        <div class="mb-1 text-xs font-semibold uppercase tracking-wide text-gray-500">Site</div>
+                        <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                            <input type="text" x-model="shiftModal.siteName" maxlength="255" placeholder="Site name *" class="w-full rounded-lg border px-3 py-2 text-sm">
+                            <input type="text" x-model="shiftModal.postcode" maxlength="255" placeholder="Postcode *" class="w-full rounded-lg border px-3 py-2 text-sm">
+                            <input type="text" x-model="shiftModal.siteAddress" maxlength="255" placeholder="Site address (optional)" class="w-full rounded-lg border px-3 py-2 text-sm">
+                        </div>
+                        <p class="mt-1 text-[11px] text-gray-400">Site name and postcode are required when a guard is assigned.</p>
                     </div>
-                    <div class="grid grid-cols-2 gap-2">
-                        <div>
-                            <label class="mb-1 block text-xs font-medium text-gray-600">Postcode</label>
-                            <input type="text" x-model="shiftModal.postcode" maxlength="255" class="w-full rounded-lg border px-3 py-2 text-sm">
+
+                    {{-- 5. Rates (real guard only) --}}
+                    <div x-show="shiftModal.guardId">
+                        <div class="mb-1 text-xs font-semibold uppercase tracking-wide text-gray-500">Rates for this shift</div>
+                        <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                            <div>
+                                <label class="mb-1 block text-xs font-medium text-gray-600">Pay rate /hr</label>
+                                <input type="number" step="0.01" min="0" inputmode="decimal" x-model="shiftModal.payRate" class="w-full rounded-lg border px-3 py-2 text-sm">
+                            </div>
+                            <div x-show="config.canSeeCharge">
+                                <label class="mb-1 block text-xs font-medium text-gray-600">Charge rate /hr</label>
+                                <input type="number" step="0.01" min="0" inputmode="decimal" x-model="shiftModal.chargeRate" class="w-full rounded-lg border px-3 py-2 text-sm">
+                            </div>
+                            <div x-show="config.canSeeExpense">
+                                <label class="mb-1 block text-xs font-medium text-gray-600">Expense (paid to guard)</label>
+                                <input type="number" step="0.01" min="0" inputmode="decimal" x-model="shiftModal.expense" placeholder="0.00" class="w-full rounded-lg border px-3 py-2 text-sm">
+                            </div>
                         </div>
-                        <div>
-                            <label class="mb-1 block text-xs font-medium text-gray-600">Site address</label>
-                            <input type="text" x-model="shiftModal.siteAddress" maxlength="255" class="w-full rounded-lg border px-3 py-2 text-sm">
+                        <p class="mt-1 text-[11px] text-gray-400">Pre-filled from the event rate. Only a different value is saved as a shift override.</p>
+                    </div>
+
+                    {{-- 6. Status (edit only) --}}
+                    <div x-show="shiftModal.mode === 'edit'">
+                        <div class="mb-1 text-xs font-semibold uppercase tracking-wide text-gray-500">Status</div>
+                        <div class="inline-flex overflow-hidden rounded-lg border">
+                            <button type="button" @click="shiftModal.status = 'active'"
+                                    class="border-r px-4 py-2 text-sm font-semibold"
+                                    :class="shiftModal.status === 'active' ? 'bg-emerald-600 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'">Active</button>
+                            <button type="button" @click="shiftModal.status = 'cancelled'"
+                                    class="px-4 py-2 text-sm font-semibold"
+                                    :class="shiftModal.status === 'cancelled' ? 'bg-red-600 text-white' : 'bg-white text-gray-700 hover:bg-gray-50'">Cancelled</button>
                         </div>
+                        <p class="mt-1 text-[11px] text-gray-500">A cancelled shift keeps its details but counts as 0 hours everywhere, including invoices.</p>
                     </div>
                 </div>
 
@@ -687,16 +794,36 @@ function chaseupPage(config) {
 
         init() {
             this.$nextTick(() => this.cfInit());
+            // V6-P2: after a popup save the page reloads; come back to the same spot.
+            try {
+                const saved = JSON.parse(sessionStorage.getItem('chaseupScroll') || 'null');
+                sessionStorage.removeItem('chaseupScroll');
+                if (saved && saved.date === config.selectedDate) {
+                    setTimeout(() => window.scrollTo(0, saved.y || 0), 50);
+                }
+            } catch (e) {}
+        },
+
+        reloadKeepingScroll() {
+            try {
+                sessionStorage.setItem('chaseupScroll', JSON.stringify({ date: config.selectedDate, y: window.scrollY }));
+            } catch (e) {}
+            window.location.reload();
         },
 
         // ---------- V4-P4: date opens in a new tab; add / assign shift ----------
+        // ---------- V6-P2: event-page guard picker, per-shift rates, Edit shift + status ----------
         config,
         _dateTimer: null,
         shiftModal: {
             open: false, mode: 'add', saving: false, error: '',
             eventId: '', eventLabel: '', slotNo: null, date: '',
-            guardId: '', tempPhone: '', start: '', end: '', breakHours: '0',
+            guardId: '', origGuardId: '', tempPhone: '', start: '', end: '', breakHours: '0',
             siteName: '', postcode: '', siteAddress: '',
+            guardSearch: '', picking: false,
+            payRate: '', chargeRate: '', expense: '',
+            orig: { payRate: '', chargeRate: '', expense: '' },
+            status: 'active',
         },
 
         dateChanged(e) {
@@ -715,30 +842,168 @@ function chaseupPage(config) {
             this.shiftModal = {
                 open: true, mode, saving: false, error: '',
                 eventId: '', eventLabel: '', slotNo: null, date: config.selectedDate,
-                guardId: '', tempPhone: '', start: '', end: '', breakHours: '0',
+                guardId: '', origGuardId: '', tempPhone: '', start: '', end: '', breakHours: '0',
                 siteName: '', postcode: '', siteAddress: '',
+                guardSearch: '', picking: false,
+                payRate: '', chargeRate: '', expense: '',
+                orig: { payRate: '', chargeRate: '', expense: '' },
+                status: 'active',
             };
         },
 
-        openAdd() {
-            this._resetModal('add');
+        _money(v) {
+            return (v === null || v === undefined || v === '') ? '' : String(parseFloat(v));
         },
 
-        openAssign(row) {
-            this._resetModal('assign');
+        // Load a row's shift into the popup (assign / complete / edit).
+        _loadRow(row) {
             const m = this.shiftModal;
             m.eventId = String(row.event_id);
             m.eventLabel = row.client_event_label || row.event_name || '';
             m.slotNo = row.slot_no;
             m.date = row.date;
             m.guardId = row.guard_id ? String(row.guard_id) : '';
+            m.origGuardId = m.guardId;
             m.tempPhone = row.temp_phone || '';
             m.start = row.start_time || '';
             m.end = row.end_time || '';
-            m.breakHours = row.break_hours !== null && row.break_hours !== undefined ? String(row.break_hours) : '0';
+            m.breakHours = row.break_hours !== null && row.break_hours !== undefined ? String(parseFloat(row.break_hours)) : '0';
             m.siteName = row.site_name || '';
             m.postcode = row.site_postcode || '';
             m.siteAddress = row.site_address || '';
+            m.expense = this._money(row.shift_expense);
+            m.payRate = this._money(row.shift_pay_rate);
+            m.chargeRate = this._money(row.shift_charge_rate);
+            if (m.guardId) this.fillRateDefaults(false);
+            m.orig = { payRate: m.payRate, chargeRate: m.chargeRate, expense: m.expense };
+        },
+
+        openAdd() {
+            this._resetModal('add');
+            this.focusGuardSearch();
+        },
+
+        openAssign(row) {
+            this._resetModal('assign');
+            this._loadRow(row);
+            if (!this.shiftModal.guardId) this.focusGuardSearch();
+        },
+
+        openEdit(row) {
+            this._resetModal('edit');
+            this._loadRow(row);
+            this.shiftModal.status = row.is_cancelled ? 'cancelled' : 'active';
+        },
+
+        modalTitle() {
+            const m = this.shiftModal;
+            if (m.mode === 'add') return 'Add new shift';
+            if (m.mode === 'edit') return 'Edit shift';
+            if (m.tempPhone && !m.origGuardId) return 'Replace temporary guard';
+            return m.origGuardId ? 'Complete shift' : 'Assign guard';
+        },
+
+        focusGuardSearch() {
+            this.$nextTick(() => {
+                const el = document.querySelector('input[x-ref="guardSearch"]');
+                if (el) el.focus();
+            });
+        },
+
+        // ---- guard picker (mirrors the event assignment page) ----
+        guardById(id) {
+            if (!id) return null;
+            return (config.guards || []).find(g => String(g.id) === String(id)) || null;
+        },
+
+        selectedGuard() {
+            return this.guardById(this.shiftModal.guardId);
+        },
+
+        modalGuards() {
+            const q = String(this.shiftModal.guardSearch || '').toLowerCase().trim();
+            const list = config.guards || [];
+            if (!q) return list;
+            return list.filter(g =>
+                String(g.fullname || '').toLowerCase().includes(q) ||
+                String(g.license_number || '').toLowerCase().includes(q) ||
+                String(g.phone_number || '').toLowerCase().includes(q) ||
+                String(g.city || '').toLowerCase().includes(q)
+            );
+        },
+
+        isGuardExpired(g) {
+            if (!g || !g.share_code_expiry) return false;
+            const expiry = new Date(String(g.share_code_expiry).slice(0, 10) + 'T00:00:00');
+            const today = new Date();
+            today.setHours(0, 0, 0, 0);
+            return expiry < today;
+        },
+
+        // Same rule as the event page: an expired guard can stay on the shift
+        // they already hold, but cannot be newly picked.
+        isModalGuardDisabled(g) {
+            return this.isGuardExpired(g) && String(g.id) !== String(this.shiftModal.origGuardId);
+        },
+
+        isOnEventToday(g) {
+            const ids = (config.guardsOnDate || {})[this.shiftModal.eventId] || [];
+            return String(g.id) !== String(this.shiftModal.origGuardId)
+                && ids.map(String).includes(String(g.id));
+        },
+
+        startPicking() {
+            this.shiftModal.picking = true;
+            this.shiftModal.guardSearch = '';
+            this.focusGuardSearch();
+        },
+
+        guardChanged() {
+            const m = this.shiftModal;
+            return !!m.origGuardId && String(m.guardId) !== String(m.origGuardId);
+        },
+
+        pickGuard(g) {
+            if (this.isModalGuardDisabled(g)) return;
+            const m = this.shiftModal;
+            m.guardId = String(g.id);
+            m.tempPhone = '';
+            m.picking = false;
+            m.guardSearch = '';
+            if (m.origGuardId && String(m.guardId) === String(m.origGuardId)) {
+                // Back to the original guard: restore what the shift had.
+                m.payRate = m.orig.payRate;
+                m.chargeRate = m.orig.chargeRate;
+                m.expense = m.orig.expense;
+                if (!m.payRate || (config.canSeeCharge && !m.chargeRate)) this.fillRateDefaults(false);
+            } else {
+                // A different guard starts clean at the event rate (category aware).
+                m.expense = '';
+                this.fillRateDefaults(true);
+            }
+        },
+
+        // Mirrors Event::rateFor(): category rate if set, else the event base rate.
+        defaultRate(kind) {
+            const m = this.shiftModal;
+            const g = this.selectedGuard();
+            const cat = g ? String(g.category || '').toLowerCase().trim() : '';
+            const r = (config.eventRates || {})[m.eventId] || {};
+            const suffix = (cat === 'sia' || cat === 'steward') ? cat : null;
+            let v = suffix ? r[kind + '_' + suffix] : undefined;
+            if (v === undefined || v === null || v === '') v = r[kind];
+            return (v === undefined || v === null || v === '') ? '0' : String(parseFloat(v));
+        },
+
+        fillRateDefaults(force) {
+            const m = this.shiftModal;
+            if (!m.guardId || !m.eventId) return;
+            if (force || m.payRate === '') m.payRate = this.defaultRate('pay');
+            if (config.canSeeCharge && (force || m.chargeRate === '')) m.chargeRate = this.defaultRate('charge');
+        },
+
+        onModalEventChange() {
+            if (this.shiftModal.guardId) this.fillRateDefaults(true);
         },
 
         async removeTemp(row) {
@@ -770,7 +1035,7 @@ function chaseupPage(config) {
                     const first = data.errors ? Object.values(data.errors)[0] : null;
                     throw new Error((first && first[0]) || data.message || 'Could not delete the temp guard.');
                 }
-                window.location.reload();
+                this.reloadKeepingScroll();
             } catch (error) {
                 alert(error.message || 'Could not delete the temp guard.');
             }
@@ -785,22 +1050,46 @@ function chaseupPage(config) {
             const m = this.shiftModal;
             m.error = '';
 
+            const norm = window.gmsNormTime || (v => v);
+            const start = norm(m.start);
+            const end = norm(m.end);
+
             if (m.mode === 'add' && !m.eventId) { m.error = 'Select an event.'; return; }
+            if (m.picking && m.origGuardId) { m.picking = false; }
             if (!m.guardId && !String(m.tempPhone || '').trim()) { m.error = 'Select a guard or enter a temporary guard phone.'; return; }
-            if (!m.start || !m.end) { m.error = 'Start and end time are required.'; return; }
+            if (m.mode === 'edit' && !m.guardId) { m.error = 'Select a guard.'; return; }
+            if (start === null || end === null) { m.error = 'Times must be 24-hour, e.g. 07:30 or 19:00.'; return; }
+            if (!start || !end) { m.error = 'Start and end time are required (24-hour, e.g. 07:30).'; return; }
+            if (m.guardId && (!String(m.siteName || '').trim() || !String(m.postcode || '').trim())) {
+                m.error = 'Site name and postcode are required when a guard is assigned.'; return;
+            }
+            m.start = start;
+            m.end = end;
 
             const payload = {
                 date: m.date,
                 guard_id: m.guardId || null,
                 temp_phone: m.guardId ? null : String(m.tempPhone || '').trim(),
-                shift1_start: m.start,
-                shift1_end: m.end,
+                shift1_start: start,
+                shift1_end: end,
                 break_hours: m.breakHours,
                 shift1_site_name: m.siteName,
                 shift1_postcode: m.postcode,
                 shift1_site_address: m.siteAddress,
                 source: 'chaseup',
             };
+
+            // V6-P2: per-shift money, same fields and gates as the event page.
+            if (m.guardId) {
+                payload.money_explicit = true;
+                payload.shift_pay_rate = m.payRate === '' ? null : m.payRate;
+                if (config.canSeeCharge) payload.shift_charge_rate = m.chargeRate === '' ? null : m.chargeRate;
+                if (config.canSeeExpense) payload.shift_expense = m.expense === '' ? null : m.expense;
+            }
+
+            if (m.mode === 'edit') {
+                payload.shift_status = m.status === 'cancelled' ? 'cancelled' : 'active';
+            }
 
             let url;
             if (m.mode === 'add') {
@@ -829,7 +1118,7 @@ function chaseupPage(config) {
                     throw new Error((first && first[0]) || data.message || 'Could not save the shift.');
                 }
 
-                window.location.reload();
+                this.reloadKeepingScroll();
             } catch (error) {
                 m.error = error.message || 'Could not save the shift.';
                 m.saving = false;

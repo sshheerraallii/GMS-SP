@@ -93,14 +93,14 @@
                                 </td>
 
                                 <td class="px-4 py-3">
-                                    <input type="time"
+                                    <input type="text" inputmode="numeric" maxlength="8" placeholder="HH:MM" list="gms-times24" autocomplete="off" data-time24
                                            class="border rounded px-2 py-1 text-sm w-full"
                                            :name="`lines[${line.id}][shift_start]`"
                                            x-model="line.shift_start">
                                 </td>
 
                                 <td class="px-4 py-3">
-                                    <input type="time"
+                                    <input type="text" inputmode="numeric" maxlength="8" placeholder="HH:MM" list="gms-times24" autocomplete="off" data-time24
                                            class="border rounded px-2 py-1 text-sm w-full"
                                            :name="`lines[${line.id}][shift_end]`"
                                            x-model="line.shift_end">

@@ -18,8 +18,8 @@ use Maatwebsite\Excel\Facades\Excel;
  * Read access: any role that can view events (including Moderator — a
  * deliberate, recorded exception to view-guard-details, since this sheet
  * shows bank details by design).
- * Write access: Super Admin (gate bypass) + Accountant, via the
- * `edit-guard-payments` gate applied on the route.
+ * Write access: Super Admin (gate bypass) + Accountant + Admin (V6-P4),
+ * via the `edit-guard-payments` gate applied on the route.
  */
 class EventGuardPaymentController extends Controller
 {
@@ -102,6 +102,93 @@ class EventGuardPaymentController extends Controller
         $message = 'Payment details saved.';
         if ($markedPaid > 0) {
             $message .= ' ' . $markedPaid . ' guard ' . Str::plural('invoice', $markedPaid) . ' marked paid.';
+        }
+
+        return redirect()
+            ->route('events.guardPayments.index', $event->id)
+            ->with('success', $message);
+    }
+
+    /**
+     * V6-P4: per-event bulk "mark all unpaid guards paid".
+     *
+     * Confirmed rules:
+     *  - Applies only to guards on the sheet with no Paid On yet; guards
+     *    already paid keep their existing record untouched.
+     *  - Temporary guards are skipped (they have no shift rows, so they are
+     *    never on the sheet) — they do NOT block the bulk action.
+     *  - Paid By / Paid From Account / Remarks left blank in the bulk form
+     *    keep whatever the guard's row already had; filled ones overwrite.
+     *  - Each guard's invoice for this event is marked paid by the same rule
+     *    as a normal save (draft or issued -> paid; voided untouched).
+     */
+    public function markAllPaid(Request $request, Event $event, BuildEventGuardPaymentRows $builder)
+    {
+        $data = $request->validate([
+            'paid_on'           => 'required|date',
+            'paid_by'           => 'nullable|string|max:255',
+            'paid_from_account' => 'nullable|string|max:255',
+            'remarks'           => 'nullable|string',
+        ]);
+
+        $clean = fn ($v) => ($v === null || trim((string) $v) === '') ? null : trim((string) $v);
+        $paidOn  = \Illuminate\Support\Carbon::parse($data['paid_on'])->toDateString();
+        $paidBy  = $clean($data['paid_by'] ?? null);
+        $account = $clean($data['paid_from_account'] ?? null);
+        $remarks = $clean($data['remarks'] ?? null);
+
+        $rows    = $builder->handle($event);
+        $unpaid  = $rows->filter(fn ($r) => ($r['paid_on'] ?? '') === '');
+        $skipped = $rows->count() - $unpaid->count();
+
+        if ($unpaid->isEmpty()) {
+            return redirect()
+                ->route('events.guardPayments.index', $event->id)
+                ->with('success', 'Nothing to do: every guard on this event is already paid.');
+        }
+
+        $markedGuards  = 0;
+        $markedInvoice = 0;
+
+        DB::transaction(function () use ($event, $unpaid, $paidOn, $paidBy, $account, $remarks, &$markedGuards, &$markedInvoice) {
+            foreach ($unpaid as $row) {
+                $guardId  = (int) $row['guard_id'];
+                $existing = EventGuardPayment::query()
+                    ->where('event_id', $event->id)
+                    ->where('guard_id', $guardId)
+                    ->lockForUpdate()
+                    ->first();
+
+                // Re-check inside the lock: someone may have paid this guard meanwhile.
+                if ($existing && $existing->paid_on) {
+                    continue;
+                }
+
+                EventGuardPayment::updateOrCreate(
+                    ['event_id' => $event->id, 'guard_id' => $guardId],
+                    [
+                        'paid_by'           => $paidBy ?? $existing?->paid_by,
+                        'paid_from_account' => $account ?? $existing?->paid_from_account,
+                        'paid_on'           => $paidOn,
+                        'remarks'           => $remarks ?? $existing?->remarks,
+                    ]
+                );
+
+                $markedGuards++;
+                $markedInvoice += $this->markGuardInvoicePaid($event, $guardId, $paidOn);
+            }
+        });
+
+        $message = $markedGuards . ' ' . Str::plural('guard', $markedGuards) . ' marked paid on '
+            . \Illuminate\Support\Carbon::parse($paidOn)->format('d M Y') . '.';
+        if ($markedInvoice > 0) {
+            $message .= ' ' . $markedInvoice . ' guard ' . Str::plural('invoice', $markedInvoice) . ' marked paid.';
+        }
+        if ($skipped > 0) {
+            $message .= ' ' . $skipped . ' already paid ' . Str::plural('guard', $skipped) . ' left unchanged.';
+        }
+        if ($event->tempGuardBlockMessage()) {
+            $message .= ' Temporary guard slots were skipped.';
         }
 
         return redirect()
