@@ -106,6 +106,13 @@
                             </div>
                         </div>
 
+                        @role('Super Admin')
+                            <a href="{{ route('events.history', $event->id) }}"
+                               class="inline-flex items-center justify-center rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm font-semibold text-gray-700 shadow-sm transition duration-150 hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-gray-300">
+                                History
+                            </a>
+                        @endrole
+
                         @can('events.edit')
                             <a href="{{ route('events.edit', $event->id) }}"
                                class="inline-flex items-center justify-center rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm font-semibold text-gray-700 shadow-sm transition duration-150 hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-gray-300">
@@ -461,6 +468,10 @@
                     @csrf
                     <input type="hidden" name="date" value="{{ $row['date'] }}">
                     <input type="hidden" name="guard_id" value="{{ $row['guard_id'] }}">
+                    {{-- V7: delete exactly this row, and only if it is unchanged --}}
+                    <input type="hidden" name="slot_no" value="{{ $row['slot_no'] }}">
+                    <input type="hidden" name="start" value="{{ $row['start_value'] ?? '' }}">
+                    <input type="hidden" name="end" value="{{ $row['end_value'] ?? '' }}">
                     <input type="hidden" name="confirm" value="">
                     <button type="submit"
                             class="inline-flex items-center justify-center rounded-md border border-red-300 bg-white px-3 py-2 text-sm font-semibold text-red-700 shadow-sm hover:bg-red-50">
@@ -660,6 +671,7 @@
             modalOpen: false,
             saving: false,
             errorMessage: '',
+            expectRow: null,
             form: {
                 date: '',
                 slot_no: '',
@@ -683,6 +695,14 @@
                     shift1_end: row.end_value || '',
                     break_hours: row.break_value || '0',
                     shift1_location: row.location_value || '',
+                };
+
+                // V7: what this row held when opened (server refuses if it changed).
+                this.expectRow = {
+                    guard_id: row.guard_id || null,
+                    temp_phone: row.temp_phone || null,
+                    start: row.start_value || null,
+                    end: row.end_value || null,
                 };
 
                 this.modalOpen = true;
@@ -713,7 +733,7 @@
                             'Accept': 'application/json',
                             'X-CSRF-TOKEN': @json(csrf_token()),
                         },
-                        body: JSON.stringify(this.form),
+                        body: JSON.stringify(Object.assign({}, this.form, this.expectRow ? { expect_row: this.expectRow } : {})),
                     });
 
                     const data = await response.json().catch(() => ({}));
@@ -772,9 +792,9 @@
                 var date = form.dataset.date || '';
                 var invoiced = form.dataset.invoiced === '1';
 
-                var msg = 'PERMANENTLY DELETE the shift for ' + guard + ' on ' + date + '?\n\n'
-                        + 'This removes the shift, its chaseup note and the assignment slot, and reduces '
-                        + 'that day\'s guard count by one. Unlike Cancel, nothing is left behind '
+                var msg = 'PERMANENTLY DELETE this one shift for ' + guard + ' on ' + date + '?\n\n'
+                        + 'This removes this row only (any other shift the guard has that day stays), '
+                        + 'and reduces that day\'s guard count by one. Unlike Cancel, nothing is left behind '
                         + 'and hours are not shown as zero \u2014 the row simply disappears.\n\n';
 
                 if (invoiced) {

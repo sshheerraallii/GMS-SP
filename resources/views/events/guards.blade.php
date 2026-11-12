@@ -2,6 +2,9 @@
 
 @section('content')
 
+{{-- V7: grid version this page was built from (stale-page protection). --}}
+<script>window.__gmsAssignVersion = @js($assignmentsVersion ?? null);</script>
+
 <div class="container mx-auto p-6"
      x-data="guardAssignment(
         @js($dailyGuards),
@@ -585,6 +588,20 @@ function guardAssignment(dailyGuards, guards, shiftMode, existingAssignments, ca
         canSeeCharge: !!canSeeCharge,
         canSeeExpense: !!canSeeExpense,
 
+        // V7: stale-page protection. Row saves run one at a time and carry the
+        // grid version; once the server says the page is out of date, stop.
+        version: window.__gmsAssignVersion || null,
+        saveChain: Promise.resolve(),
+        stale: false,
+
+        markStale(message) {
+            if (this.stale) return;
+            this.stale = true;
+            alert((message || 'Someone else changed this event after you opened this page.')
+                + '\n\nThe page will now reload so you see the latest version.');
+            window.location.reload();
+        },
+
         // Mirrors Event::rateFor(): category rate if set, else the event base rate.
         defaultRate(guardId, kind) {
             const g = guardId ? this.guards.find(x => String(x.id) === String(guardId)) : null;
@@ -995,7 +1012,18 @@ queueSaveRow(date, index) {
 },
 
 saveRow(date, index) {
-    if (!this.canAssign) return;
+    if (!this.canAssign || this.stale) return Promise.resolve();
+
+    // V7: queue behind any save still in flight so each carries the latest version.
+    this.saveChain = this.saveChain
+        .then(() => this.saveRowNow(date, index))
+        .catch(() => {});
+
+    return this.saveChain;
+},
+
+saveRowNow(date, index) {
+    if (!this.canAssign || this.stale) return;
 
     const row = this.assignedGuards?.[date]?.[index];
 
@@ -1034,6 +1062,7 @@ saveRow(date, index) {
         shift1_site_name: row.shift1SiteName ? String(row.shift1SiteName).trim() : null,
         shift1_site_address: row.shift1SiteAddress ? String(row.shift1SiteAddress).trim() : null,
         shift_pay_rate: (row.payRate === '' || row.payRate === null || row.payRate === undefined) ? null : row.payRate,
+        expected_version: this.version,
     };
     if (this.canSeeCharge) payload.shift_charge_rate = (row.chargeRate === '' || row.chargeRate === null || row.chargeRate === undefined) ? null : row.chargeRate;
     if (this.canSeeExpense) payload.shift_expense = (row.expense === '' || row.expense === null || row.expense === undefined) ? null : row.expense;
@@ -1053,21 +1082,32 @@ saveRow(date, index) {
         const data = contentType.includes('application/json') ? await res.json() : await res.text();
 
         if (!res.ok) {
+            if (res.status === 409) {
+                const e = new Error(data.message || 'Page out of date.');
+                e.shown = true;
+                this.markStale(data.message);
+                throw e;
+            }
+
             if (res.status === 422 && data.errors) {
                 const firstKey = Object.keys(data.errors)[0];
                 const firstMsg = data.errors[firstKey]?.[0] || data.message || 'Validation error';
                 alert(firstMsg);
-                throw new Error(firstMsg);
+                const e = new Error(firstMsg);
+                e.shown = true;
+                throw e;
             }
 
             throw new Error(data.message || 'Row save failed.');
         }
 
+        if (data && data.version) this.version = data.version;
+
         return data;
     })
     .catch(err => {
         console.error('Error saving row:', err);
-        alert(err.message || 'There was an error saving this row.');
+        if (!err.shown) alert(err.message || 'There was an error saving this row.');
     })
     .finally(() => {
         this.savingRows[key] = false;
@@ -1076,8 +1116,15 @@ saveRow(date, index) {
 
 
 
-        submitAssignments() {
-            if (!this.canAssign) return;
+        async submitAssignments() {
+            if (!this.canAssign || this.stale) return;
+
+            // V7: flush pending row autosaves first, so the version is current.
+            for (const k in this.autosaveTimers) {
+                clearTimeout(this.autosaveTimers[k]);
+            }
+            await this.saveChain;
+            if (this.stale) return;
 
             const norm = (t) => {
                 if (!t) return null;
@@ -1091,7 +1138,7 @@ saveRow(date, index) {
                 return Number.isNaN(parsed) ? 0 : parsed;
             };
 
-            let payload = { assignments: {} };
+            let payload = { assignments: {}, expected_version: this.version };
 
             for (let date in this.assignedGuards) {
                 if (Number(this.dailyGuards[date]) === 0) continue;
@@ -1129,11 +1176,25 @@ saveRow(date, index) {
                 const data = contentType.includes('application/json') ? await res.json() : await res.text();
 
                 if (!res.ok) {
+                    if (res.status === 409) {
+                        this.markStale(data.message);
+                        const e = new Error(data.message || 'Page out of date.');
+                        e.shown = true;
+                        throw e;
+                    }
                     if (res.status === 422 && data.errors) {
-                        const firstKey = Object.keys(data.errors)[0];
-                        const firstMsg = data.errors[firstKey]?.[0] || data.message || 'Validation error';
+                        const all = Object.values(data.errors).flat();
+                        const firstMsg = all.length ? all.slice(0, 5).join('\n\n') : (data.message || 'Validation error');
                         alert(firstMsg);
-                        throw new Error(firstMsg);
+                        const e = new Error(firstMsg);
+                        e.shown = true;
+                        throw e;
+                    }
+                    if (res.status === 422 && data.message) {
+                        alert(data.message);
+                        const e = new Error(data.message);
+                        e.shown = true;
+                        throw e;
                     }
                     throw new Error(data.message || 'Network response was not ok');
                 }
@@ -1143,7 +1204,7 @@ saveRow(date, index) {
             .then(() => window.location.href = "{{ route('events.show', $event->id) }}")
             .catch(err => {
                 console.error("Error saving assignments:", err);
-                alert(err.message || "There was an error saving assignments. Check console.");
+                if (!err.shown) alert(err.message || "There was an error saving assignments. Check console.");
             });
         }
     };

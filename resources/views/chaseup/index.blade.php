@@ -818,7 +818,7 @@ function chaseupPage(config) {
         shiftModal: {
             open: false, mode: 'add', saving: false, error: '',
             eventId: '', eventLabel: '', slotNo: null, date: '',
-            guardId: '', origGuardId: '', tempPhone: '', start: '', end: '', breakHours: '0',
+            guardId: '', origGuardId: '', expectRow: null, tempPhone: '', start: '', end: '', breakHours: '0',
             siteName: '', postcode: '', siteAddress: '',
             guardSearch: '', picking: false,
             payRate: '', chargeRate: '', expense: '',
@@ -864,6 +864,13 @@ function chaseupPage(config) {
             m.date = row.date;
             m.guardId = row.guard_id ? String(row.guard_id) : '';
             m.origGuardId = m.guardId;
+            // V7: what this row held when opened (server refuses if it changed).
+            m.expectRow = {
+                guard_id: row.guard_id || null,
+                temp_phone: row.temp_phone || null,
+                start: row.start_time || null,
+                end: row.end_time || null,
+            };
             m.tempPhone = row.temp_phone || '';
             m.start = row.start_time || '';
             m.end = row.end_time || '';
@@ -1028,6 +1035,12 @@ function chaseupPage(config) {
                         shift1_postcode: row.site_postcode || null,
                         shift1_site_address: row.site_address || null,
                         source: 'chaseup',
+                        expect_row: {
+                            guard_id: row.guard_id || null,
+                            temp_phone: row.temp_phone || null,
+                            start: row.start_time || null,
+                            end: row.end_time || null,
+                        },
                     }),
                 });
                 const data = await response.json().catch(() => ({}));
@@ -1098,6 +1111,7 @@ function chaseupPage(config) {
             } else {
                 url = config.routes.saveSlotTemplate.replace('__EVENT__', m.eventId);
                 payload.slot_no = m.slotNo;
+                if (m.expectRow) payload.expect_row = m.expectRow;
             }
 
             m.saving = true;

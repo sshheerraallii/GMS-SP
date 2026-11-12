@@ -695,12 +695,28 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
         $shifts = $scope()->get();
 
         if ($shifts->isEmpty()) {
-            return back()->withErrors(['cancel' => 'No shift found for that guard on that date.']);
+            return back()->with('error', 'Not changed: no shift found for that guard on that date. Reload the page.');
         }
 
         $currentlyCancelled = $shifts->every(fn ($s) => $s->cancelled_at !== null);
 
         $scope()->update(['cancelled_at' => $currentlyCancelled ? null : now()]);
+
+        // V7: cancel / un-cancel is now part of the audit trail.
+        Audit::log(
+            $currentlyCancelled ? 'shift_uncancelled' : 'shift_cancelled',
+            Event::class,
+            (int) $event->id,
+            null,
+            [
+                'date'     => $date,
+                'guard_id' => $guardId,
+                'start'    => $data['start'] ?? null,
+                'end'      => $data['end'] ?? null,
+                'shifts'   => $shifts->count(),
+            ],
+            $request
+        );
 
         return back()->with('success', $currentlyCancelled ? 'Shift un-cancelled.' : 'Shift cancelled.');
     }
@@ -729,60 +745,97 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
             'date'     => 'required|date',
             'guard_id' => 'required|integer|exists:security_guards,id',
             'confirm'  => 'required|in:DELETE',
+            // V7: the exact row. Pages opened before V7 do not send it.
+            'slot_no'  => 'nullable|integer|min:1',
+            'start'    => 'nullable|date_format:H:i',
+            'end'      => 'nullable|date_format:H:i',
         ]);
+
+        if (empty($data['slot_no'])) {
+            return back()->with('error', 'Not deleted: this page is out of date. Reload it and delete again.');
+        }
 
         $date    = Carbon::parse($data['date'])->toDateString();
         $guardId = (int) $data['guard_id'];
+        $slotNo  = (int) $data['slot_no'];
+        $hm      = fn ($t) => $t ? substr((string) $t, 0, 5) : '';
 
-        $shifts = EventShift::query()
-            ->where('event_id', $event->id)
-            ->whereDate('date', $date)
-            ->where('guard_id', $guardId)
-            ->get();
+        $result = DB::transaction(function () use ($event, $date, $guardId, $slotNo, $data, $hm) {
+            // Serialise with every other write to this event's grid.
+            Event::whereKey($event->id)->lockForUpdate()->first();
 
-        $slots = EventAssignmentSlot::query()
-            ->where('event_id', $event->id)
-            ->whereDate('date', $date)
-            ->where('guard_id', $guardId)
-            ->get();
-
-        if ($shifts->isEmpty() && $slots->isEmpty()) {
-            return back()->withErrors(['delete' => 'No shift found for that guard on that date.']);
-        }
-
-        DB::transaction(function () use ($event, $date, $guardId, $shifts, $slots) {
-            // Audit every row BEFORE it disappears.
-            foreach ($shifts as $shift) {
-                Audit::log('deleted', EventShift::class, (int) $shift->id, $shift->toArray(), null);
-            }
-
-            EventShift::query()
+            $slot = EventAssignmentSlot::query()
                 ->where('event_id', $event->id)
                 ->whereDate('date', $date)
-                ->where('guard_id', $guardId)
-                ->delete();
+                ->where('slot_no', $slotNo)
+                ->first();
 
-            // Chaseup note for that guard/date — removed outright.
-            $chaseups = Chaseup::withTrashed()
-                ->where('event_id', $event->id)
-                ->whereDate('date', $date)
-                ->where('guard_id', $guardId)
-                ->get();
+            /*
+             * V7: the row must still be exactly what the user saw. Slot numbers
+             * shift after a delete, so a page open elsewhere would otherwise
+             * remove the wrong guard.
+             */
+            $changed = !$slot
+                || (int) $slot->guard_id !== $guardId
+                || (array_key_exists('start', $data) && $data['start'] !== null && $hm($slot->start_time) !== $data['start'])
+                || (array_key_exists('end', $data) && $data['end'] !== null && $hm($slot->end_time) !== $data['end']);
 
-            foreach ($chaseups as $chaseup) {
-                Audit::log('deleted', Chaseup::class, (int) $chaseup->id, $chaseup->toArray(), null);
-                $chaseup->forceDelete();
+            if ($changed) {
+                return 'changed';
             }
 
-            foreach ($slots as $slot) {
-                Audit::log('deleted', EventAssignmentSlot::class, (int) $slot->id, $slot->toArray(), null);
-            }
+            $start = $slot->start_time;
+            $end   = $slot->end_time;
 
-            EventAssignmentSlot::query()
+            $sameKeyElsewhere = fn () => EventAssignmentSlot::query()
                 ->where('event_id', $event->id)
                 ->whereDate('date', $date)
+                ->where('id', '!=', $slot->id)
                 ->where('guard_id', $guardId)
-                ->delete();
+                ->whereRaw("TIME_FORMAT(start_time, '%H:%i') = ?", [$hm($start)])
+                ->whereRaw("TIME_FORMAT(end_time, '%H:%i') = ?", [$hm($end)])
+                ->exists();
+
+            // The one shift this row produced, unless a duplicate row still holds the same shift.
+            if ($start && $end && !$sameKeyElsewhere()) {
+                $shifts = EventShift::query()
+                    ->where('event_id', $event->id)
+                    ->whereDate('date', $date)
+                    ->where('guard_id', $guardId)
+                    ->whereRaw("TIME_FORMAT(start_time, '%H:%i') = ?", [$hm($start)])
+                    ->whereRaw("TIME_FORMAT(end_time, '%H:%i') = ?", [$hm($end)])
+                    ->get();
+
+                foreach ($shifts as $shift) {
+                    Audit::log('deleted', EventShift::class, (int) $shift->id, $shift->toArray(), null);
+                    $shift->delete();
+                }
+            }
+
+            // Chaseup notes are kept per guard per day: only drop them when the
+            // guard has no other row left on this event that day.
+            $guardStillOnDay = EventAssignmentSlot::query()
+                ->where('event_id', $event->id)
+                ->whereDate('date', $date)
+                ->where('id', '!=', $slot->id)
+                ->where('guard_id', $guardId)
+                ->exists();
+
+            if (!$guardStillOnDay) {
+                $chaseups = Chaseup::withTrashed()
+                    ->where('event_id', $event->id)
+                    ->whereDate('date', $date)
+                    ->where('guard_id', $guardId)
+                    ->get();
+
+                foreach ($chaseups as $chaseup) {
+                    Audit::log('deleted', Chaseup::class, (int) $chaseup->id, $chaseup->toArray(), null);
+                    $chaseup->forceDelete();
+                }
+            }
+
+            Audit::log('deleted', EventAssignmentSlot::class, (int) $slot->id, $slot->toArray(), null);
+            $slot->delete();
 
             /*
              * Renumber the surviving slots for that date to 1..N. The grid
@@ -796,23 +849,30 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
                 ->orderBy('slot_no')
                 ->get();
 
-            $slotNo = 1;
-            foreach ($remaining as $slot) {
-                if ((int) $slot->slot_no !== $slotNo) {
-                    $slot->slot_no = $slotNo;
-                    $slot->save();
+            $n = 1;
+            foreach ($remaining as $s) {
+                if ((int) $s->slot_no !== $n) {
+                    $s->slot_no = $n;
+                    $s->save();
                 }
-                $slotNo++;
+                $n++;
             }
 
-            // Decrement the day's required guard count to match.
-            $daily = (array) ($event->daily_guards ?? []);
+            // One row gone: the day's required count drops by one.
+            $fresh = $event->fresh();
+            $daily = (array) ($fresh->daily_guards ?? []);
             if (array_key_exists($date, $daily)) {
-                $daily[$date] = max(0, (int) $daily[$date] - $slots->count());
-                $event->daily_guards = $daily;
-                $event->save();
+                $daily[$date] = max(0, (int) $daily[$date] - 1);
+                $fresh->daily_guards = $daily;
+                $fresh->save();
             }
+
+            return 'deleted';
         });
+
+        if ($result === 'changed') {
+            return back()->with('error', 'Not deleted: that row was changed by someone else after this page was opened. Reload the page and check before deleting.');
+        }
 
         return back()->with('success', 'Shift deleted permanently.');
     }
@@ -905,6 +965,8 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
             ], fn ($v) => $v !== null),
             'canSeeCharge'  => $canSeeCharge,
             'canSeeExpense' => $canSeeExpense,
+            // V7: stale-page protection for this page's saves.
+            'assignmentsVersion' => $this->assignmentsVersion($event),
         ]);
     }
 
@@ -1004,7 +1066,17 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
             'assignments.*.*.shift1_postcode'     => 'nullable|string|max:255',
             'assignments.*.*.shift1_site_name'    => 'nullable|string|max:255',
             'assignments.*.*.shift1_site_address' => 'nullable|string|max:255',
+            // V7: the grid version this page was built from. A page opened before
+            // V7 does not send it and is refused (it may be out of date).
+            'expected_version'                => 'nullable|string|max:64',
         ]);
+
+        if (empty($validated['expected_version'])) {
+            return response()->json([
+                'message' => 'Not saved: this page is out of date. Reload it and make your changes again.',
+                'stale'   => true,
+            ], 409);
+        }
 
         $alreadyAssignedGuardIds = $event->guards()
             ->pluck('security_guards.id')
@@ -1063,6 +1135,62 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
 
         $cancellationSnapshot = $this->snapshotCancellations($event);
 
+        /*
+         * V7: no guard in two places. Every row with a guard and times is
+         * checked against the guard's active shifts on OTHER events, and
+         * against the other rows in this same save. Cancelled shifts are
+         * skipped (they stay cancelled after the save).
+         */
+        $bulkRows = [];
+        foreach ($validated['assignments'] as $bDate => $bRows) {
+            foreach (array_values($bRows) as $bIndex => $bRow) {
+                $bGuard = $bRow['guard_id'] ?? null;
+                if (!$bGuard || empty($bRow['shift1_start']) || empty($bRow['shift1_end'])) {
+                    continue;
+                }
+                if (isset($cancellationSnapshot[$this->shiftKey($bDate, $bGuard, $bRow['shift1_start'], $bRow['shift1_end'])])) {
+                    continue;
+                }
+                $bulkRows[] = ['date' => (string) $bDate, 'row' => $bIndex + 1, 'guard' => (int) $bGuard,
+                               'start' => $bRow['shift1_start'], 'end' => $bRow['shift1_end']];
+            }
+        }
+
+        $overlapErrors = [];
+        foreach ($bulkRows as $i => $r) {
+            $msg = $this->overlapMessage($r['guard'], $r['date'], $r['start'], $r['end'],
+                fn ($shift) => (int) $shift->event_id === (int) $event->id);
+            if ($msg) {
+                $overlapErrors[] = Carbon::parse($r['date'])->format('D j M') . ' row ' . $r['row'] . ': ' . $msg;
+            }
+
+            for ($j = $i + 1; $j < count($bulkRows); $j++) {
+                $o = $bulkRows[$j];
+                if ($o['guard'] !== $r['guard'] || abs(Carbon::parse($o['date'])->diffInDays(Carbon::parse($r['date']), false)) > 1) {
+                    continue;
+                }
+                [$a, $b] = $this->shiftInterval($r['date'], $r['start'], $r['end'], $r['date']);
+                [$c, $d] = $this->shiftInterval($o['date'], $o['start'], $o['end'], $r['date']);
+                if ($c < $b && $a < $d) {
+                    $name = $guardsById->get($r['guard'])?->fullname ?? 'A guard';
+                    $overlapErrors[] = "Not saved: {$name} is entered twice with overlapping times ("
+                        . Carbon::parse($r['date'])->format('D j M') . ' row ' . $r['row'] . ' ' . $r['start'] . '-' . $r['end'] . ' and '
+                        . Carbon::parse($o['date'])->format('D j M') . ' row ' . $o['row'] . ' ' . $o['start'] . '-' . $o['end'] . ').';
+                }
+            }
+
+            if (count($overlapErrors) >= 10) {
+                break;
+            }
+        }
+
+        if (!empty($overlapErrors)) {
+            return response()->json([
+                'message' => $overlapErrors[0],
+                'errors'  => ['assignments' => $overlapErrors],
+            ], 422);
+        }
+
         // V5-P3: per-shift pay / charge / expense. Resolved BEFORE the slots are
         // wiped, against the slot each row replaces (same date + slot_no), so
         // fields the user may not edit are carried over untouched.
@@ -1083,7 +1211,39 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
             }
         }
 
+        try {
         DB::transaction(function () use ($validated, $event, $requestedGuardIds, $oldLocationByDateGuard, $cancellationSnapshot, $moneyByPosition) {
+            // V7: lock, then refuse a stale page.
+            Event::whereKey($event->id)->lockForUpdate()->first();
+
+            if ($this->assignmentsVersion($event) !== $validated['expected_version']) {
+                throw new \App\Exceptions\AssignmentConflictException(
+                    'Not saved: someone else changed this event after you opened this page. Reload the page and make your changes again.'
+                );
+            }
+
+            /*
+             * V7: this save rebuilds the grid from what the page sent. Refuse it
+             * if it would drop a filled row the page never showed (a day missing
+             * from the page, or rows above the day's count).
+             */
+            $sentCount = collect($validated['assignments'])->map(fn ($rows) => count((array) $rows));
+            $dropped = EventAssignmentSlot::query()
+                ->where('event_id', $event->id)
+                ->where(fn ($q) => $q->whereNotNull('guard_id')->orWhereNotNull('temp_phone'))
+                ->get(['date', 'slot_no'])
+                ->filter(fn ($sl) => (int) $sl->slot_no > (int) ($sentCount[optional($sl->date)->toDateString()] ?? 0))
+                ->map(fn ($sl) => Carbon::parse($sl->date)->format('D j M') . ' row ' . $sl->slot_no)
+                ->values();
+
+            if ($dropped->isNotEmpty()) {
+                throw new \App\Exceptions\AssignmentConflictException(
+                    'Not saved: this would remove guards that are not shown on this page (' . $dropped->take(10)->implode(', ')
+                    . '). Raise that day\'s guard count in Edit Event so the rows show, or delete them on the event page.',
+                    422
+                );
+            }
+
             $event->assignmentSlots()->delete();
             $event->guards()->detach();
             $event->shifts()->delete();
@@ -1146,6 +1306,9 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
 
             $this->restoreCancellations($event, $cancellationSnapshot);
         });
+        } catch (\App\Exceptions\AssignmentConflictException $e) {
+            return response()->json(['message' => $e->getMessage(), 'stale' => $e->status === 409], $e->status);
+        }
 
         $event->load(['guards', 'shifts', 'assignmentSlots']);
 
@@ -1222,6 +1385,7 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
         return response()->json([
             'success' => true,
             'message' => 'Guard assignments saved successfully',
+            'version' => $this->assignmentsVersion($event),
         ], 200);
     }
     
@@ -1250,6 +1414,14 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
         // V6-P2: the submitted rates/expense were chosen for THIS guard (popup reset
         // them on guard change), so keep them even when the guard was swapped.
         'money_explicit'    => 'nullable|boolean',
+        // V7: grid version the Assign Guards page was built from (that page only).
+        'expected_version'  => 'nullable|string|max:64',
+        // V7: what the row looked like when the event page / chaseup opened it.
+        'expect_row'            => 'nullable|array',
+        'expect_row.guard_id'   => 'nullable|integer',
+        'expect_row.temp_phone' => 'nullable|string|max:32',
+        'expect_row.start'      => 'nullable|string|max:8',
+        'expect_row.end'        => 'nullable|string|max:8',
     ]);
 
     $date = $validated['date'];
@@ -1348,6 +1520,35 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
 
     $cancellationSnapshot = $this->snapshotCancellations($event);
 
+    /*
+     * V7: one guard cannot be in two places. Refuse a shift that overlaps
+     * another active shift of the same guard on any event (this includes an
+     * exact duplicate on this event). The row's own previous shift is ignored
+     * because this save replaces it. Saving a cancelled shift is not checked.
+     */
+    $savingCancelled = $shiftStatus === 'cancelled'
+        || ($shiftStatus === null && $guardId && $startTime && $endTime
+            && isset($cancellationSnapshot[$this->shiftKey($date, $guardId, $startTime, $endTime)]));
+
+    if ($guardId && $startTime && $endTime && !$savingCancelled) {
+        $oldKey = ($oldSlot && $oldSlot->guard_id && $oldSlot->start_time && $oldSlot->end_time)
+            ? $this->shiftKey($date, $oldSlot->guard_id, $oldSlot->start_time, $oldSlot->end_time)
+            : null;
+
+        $overlap = $this->overlapMessage((int) $guardId, $date, $startTime, $endTime, function ($shift) use ($event, $oldKey) {
+            return $oldKey !== null
+                && (int) $shift->event_id === (int) $event->id
+                && $this->shiftKey($shift->date, $shift->guard_id, $shift->start_time, $shift->end_time) === $oldKey;
+        });
+
+        if ($overlap) {
+            return response()->json([
+                'message' => $overlap,
+                'errors'  => ['guard_id' => [$overlap]],
+            ], 422);
+        }
+    }
+
     // V5-P3: per-shift pay / charge / expense (see resolveShiftMoney for who may change what).
     $money = $this->resolveShiftMoney(
         $event,
@@ -1358,7 +1559,42 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
         (bool) ($validated['money_explicit'] ?? false)
     );
 
-    DB::transaction(function () use ($event, $date, $slotNo, $guardId, $tempPhone, $startTime, $endTime, $breakHours, $location, $sitePostcode, $siteName, $siteAddress, $cancellationSnapshot, $money, $oldSlot, $shiftStatus) {
+    $expectedVersion = $validated['expected_version'] ?? null;
+    $expectRow = $request->has('expect_row') ? (array) ($validated['expect_row'] ?? []) : null;
+
+    try {
+    DB::transaction(function () use ($event, $date, $slotNo, $guardId, $tempPhone, $startTime, $endTime, $breakHours, $location, $sitePostcode, $siteName, $siteAddress, $cancellationSnapshot, $money, $oldSlot, $shiftStatus, $expectedVersion, $expectRow) {
+        // V7: serialise grid writes per event; refuse a stale Assign Guards page.
+        Event::whereKey($event->id)->lockForUpdate()->first();
+
+        if ($expectedVersion !== null && $this->assignmentsVersion($event) !== $expectedVersion) {
+            throw new \App\Exceptions\AssignmentConflictException(
+                'Not saved: someone else changed this event after you opened this page. Reload the page (your last change was not saved) and try again.'
+            );
+        }
+
+        /*
+         * V7: rows are addressed by number, and numbers shift after a delete.
+         * If the caller says what the row held when it was opened, the row must
+         * still hold exactly that, or a different guard would be overwritten.
+         */
+        if ($expectRow !== null) {
+            $current = $event->assignmentSlots()->whereDate('date', $date)->where('slot_no', $slotNo)->first();
+            $norm = fn ($v) => ($v === null || $v === '') ? null : (string) $v;
+            $hm   = fn ($v) => ($v === null || $v === '') ? null : substr((string) $v, 0, 5);
+
+            $same = $norm($expectRow['guard_id'] ?? null) === $norm($current?->guard_id)
+                && $norm(isset($expectRow['temp_phone']) ? trim((string) $expectRow['temp_phone']) : null) === $norm($current?->temp_phone)
+                && $hm($expectRow['start'] ?? null) === $hm($current?->start_time)
+                && $hm($expectRow['end'] ?? null) === $hm($current?->end_time);
+
+            if (!$same) {
+                throw new \App\Exceptions\AssignmentConflictException(
+                    'Not saved: this row was changed by someone else after you opened it. Reload the page and check it before saving again.'
+                );
+            }
+        }
+
         $event->assignmentSlots()->updateOrCreate(
             [
                 'event_id' => $event->id,
@@ -1471,6 +1707,9 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
                 ->update(['cancelled_at' => $cancelledAt]);
         }
     });
+    } catch (\App\Exceptions\AssignmentConflictException $e) {
+        return response()->json(['message' => $e->getMessage(), 'stale' => true], $e->status);
+    }
 
     $newSlot = $event->assignmentSlots()
         ->whereDate('date', $date)
@@ -1501,6 +1740,7 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
     return response()->json([
         'success' => true,
         'message' => 'Row saved successfully.',
+        'version' => $this->assignmentsVersion($event),
     ]);
 }
 
@@ -1621,6 +1861,34 @@ public function importAdditionalDays(Request $request, Event $event)
 
     $oldDailyGuards = $event->daily_guards ?? [];
 
+    /*
+     * V7: "Overwrite" rebuilds a day with empty rows, which used to wipe every
+     * guard on it. Refuse it for days that have guards; use Merge, or delete
+     * the guards on the event page first.
+     */
+    $existingDatesPre = $this->existingEventDates($event);
+    $overwriteBlocked = [];
+    foreach ($importedRows->groupBy('date')->keys() as $impDate) {
+        if (!in_array($impDate, $existingDatesPre, true)) {
+            continue;
+        }
+        $act = ($validated['date_actions'] ?? [])[$impDate] ?? ($validated['global_action'] ?? 'skip');
+        if ($act === 'overwrite' && EventAssignmentSlot::query()
+                ->where('event_id', $event->id)
+                ->whereDate('date', $impDate)
+                ->where(fn ($q) => $q->whereNotNull('guard_id')->orWhereNotNull('temp_phone'))
+                ->exists()) {
+            $overwriteBlocked[] = $impDate;
+        }
+    }
+
+    if (!empty($overwriteBlocked)) {
+        return back()->withErrors([
+            'import_file' => 'Not imported: Overwrite would remove the guards already assigned on '
+                . $this->humanDates($overwriteBlocked) . '. Use Merge for those days, or delete the guards on the event page first.',
+        ])->withInput();
+    }
+
     $cancellationSnapshot = $this->snapshotCancellations($event);
 
     DB::transaction(function () use ($event, $importedRows, $validated, $cancellationSnapshot) {
@@ -1670,6 +1938,12 @@ public function importAdditionalDays(Request $request, Event $event)
                 foreach ($rows as $index => $row) {
                     $slotNo = $index + 1;
 
+                    // V7: remember the row as it was, so only ITS old shift is replaced.
+                    $previousSlot = $event->assignmentSlots()
+                        ->whereDate('date', $date)
+                        ->where('slot_no', $slotNo)
+                        ->first();
+
                     $event->assignmentSlots()->updateOrCreate(
                         [
                             'event_id' => $event->id,
@@ -1684,7 +1958,7 @@ public function importAdditionalDays(Request $request, Event $event)
                         ]
                     );
 
-                    $this->syncImportedSlotShift($event, $date, $slotNo);
+                    $this->syncImportedSlotShift($event, $date, $slotNo, $previousSlot);
                 }
 
                 $existingCount = (int) ($dailyGuards[$date] ?? 0);
@@ -1767,22 +2041,42 @@ private function createImportedSlotsForDate(Event $event, string $date, Collecti
     }
 }
 
-private function syncImportedSlotShift(Event $event, string $date, int $slotNo): void
+private function syncImportedSlotShift(Event $event, string $date, int $slotNo, $previousSlot = null): void
 {
     $slot = $event->assignmentSlots()
         ->whereDate('date', $date)
         ->where('slot_no', $slotNo)
         ->first();
 
-    EventShift::query()
-        ->where('event_id', $event->id)
-        ->whereDate('date', $date)
-        ->where('shift_no', $slotNo)
-        ->delete();
+    /*
+     * V7: this used to delete every shift on the date with shift_no = slotNo.
+     * After a bulk save every shift has shift_no = 1, so merging row 1 wiped
+     * the other guards' shifts for that day. Match the shift's real identity
+     * (guard + start + end) instead, like saveGuardSlot does.
+     */
+    $removeShift = function ($guard, $start, $end) use ($event, $date) {
+        if (!$guard || !$start || !$end) {
+            return;
+        }
+
+        EventShift::query()
+            ->where('event_id', $event->id)
+            ->whereDate('date', $date)
+            ->where('guard_id', (int) $guard)
+            ->whereRaw("TIME_FORMAT(start_time, '%H:%i') = ?", [substr((string) $start, 0, 5)])
+            ->whereRaw("TIME_FORMAT(end_time, '%H:%i') = ?", [substr((string) $end, 0, 5)])
+            ->delete();
+    };
+
+    if ($previousSlot) {
+        $removeShift($previousSlot->guard_id, $previousSlot->start_time, $previousSlot->end_time);
+    }
 
     if (!$slot || !$slot->guard_id || !$slot->start_time || !$slot->end_time) {
         return;
     }
+
+    $removeShift($slot->guard_id, $slot->start_time, $slot->end_time);
 
     EventShift::create([
         'event_id' => $event->id,
@@ -1795,11 +2089,12 @@ private function syncImportedSlotShift(Event $event, string $date, int $slotNo):
         'charge_rate' => $slot->charge_rate,
         'expense' => $slot->expense,
         'shift_no' => $slotNo,
+        'site_postcode' => $slot->site_postcode,
+        'site_name' => $slot->site_name,
+        'site_address' => $slot->site_address,
         'location' => $slot->location,
     ]);
 }
-    
-    
 
     public function edit(Event $event)
     {
@@ -1842,7 +2137,71 @@ private function syncImportedSlotShift(Event $event, string $date, int $slotNo):
             'guards.*'       => 'exists:security_guards,id',
         ]);
 
-        DB::transaction(function () use ($event, $validated) {
+        /*
+         * V7 lockdown: an event edit can never silently delete assigned guards.
+         *  1. The day list must cover every date from start to end. A missing
+         *     day means the form was built wrongly (the old UK-clock bug lost
+         *     31 Oct), so refuse rather than treat it as "remove this day".
+         *  2. No day may drop below its last filled row (guard or temp phone),
+         *     and no day that still has shifts may be removed. Guards are only
+         *     removed with Delete on the event page, which is audited row by row.
+         */
+        $submittedDaily = collect($validated['daily_guards'])
+            ->mapWithKeys(fn ($count, $date) => [substr((string) $date, 0, 10) => (int) $count]);
+
+        $rangeDays = [];
+        for ($d = Carbon::parse($validated['start_date'])->startOfDay(), $last = Carbon::parse($validated['end_date'])->startOfDay(); $d->lte($last); $d->addDay()) {
+            $rangeDays[] = $d->toDateString();
+        }
+
+        $missingDays = array_values(array_diff($rangeDays, $submittedDaily->keys()->all()));
+        if (!empty($missingDays)) {
+            return back()->withErrors([
+                'daily_guards' => 'Not saved: the list of days was incomplete (missing ' . $this->humanDates($missingDays)
+                    . '). Reload this page and try again.',
+            ]);
+        }
+
+        $newCountFor = fn (string $date) => in_array($date, $rangeDays, true) ? (int) ($submittedDaily[$date] ?? 0) : 0;
+
+        $blocked = [];
+
+        $filledByDate = EventAssignmentSlot::query()
+            ->where('event_id', $event->id)
+            ->where(fn ($q) => $q->whereNotNull('guard_id')->orWhereNotNull('temp_phone'))
+            ->get(['date', 'slot_no'])
+            ->groupBy(fn ($s) => optional($s->date)->toDateString());
+
+        foreach ($filledByDate as $date => $slots) {
+            $lastFilled = (int) $slots->max('slot_no');
+            if ($newCountFor($date) < $lastFilled) {
+                $blocked[$date] = $slots->count() . ' guard' . ($slots->count() === 1 ? '' : 's') . ' assigned, needs at least ' . $lastFilled;
+            }
+        }
+
+        $shiftDates = $event->shifts()->get(['date'])
+            ->map(fn ($s) => optional($s->date)->toDateString())
+            ->unique();
+
+        foreach ($shiftDates as $date) {
+            if (!isset($blocked[$date]) && $newCountFor($date) <= 0) {
+                $blocked[$date] = 'shifts still recorded';
+            }
+        }
+
+        if (!empty($blocked)) {
+            ksort($blocked);
+            $lines = collect($blocked)
+                ->map(fn ($why, $date) => Carbon::parse($date)->format('D j M Y') . ' (' . $why . ')')
+                ->implode('; ');
+
+            return back()->withErrors([
+                'daily_guards' => 'Not saved: these days still have guards on them: ' . $lines
+                    . '. To remove a guard use Delete on the event page first, then change the count.',
+            ])->withInput();
+        }
+
+        DB::transaction(function () use ($event, $validated, $rangeDays, $newCountFor) {
             $event->update([
                 'event_name'     => $validated['event_name'],
                 'address'        => $validated['address'] ?? null,
@@ -1895,15 +2254,143 @@ private function syncImportedSlotShift(Event $event, string $date, int $slotNo):
                 ->all();
 
             if (!empty($keptDates)) {
+                // V7: the checks above guarantee only EMPTY rows can be pruned here.
+                // Each pruned row is still written to the audit log.
+                foreach ($event->shifts()->whereNotIn('date', $keptDates)->get() as $gone) {
+                    Audit::log('deleted', EventShift::class, (int) $gone->id, $gone->toArray(), ['reason' => 'event_edit_day_removed']);
+                }
+                foreach ($event->assignmentSlots()->whereNotIn('date', $keptDates)->get() as $gone) {
+                    Audit::log('deleted', EventAssignmentSlot::class, (int) $gone->id, $gone->toArray(), ['reason' => 'event_edit_day_removed']);
+                }
+
                 $event->shifts()->whereNotIn('date', $keptDates)->delete();
                 $event->assignmentSlots()->whereNotIn('date', $keptDates)->delete();
                 $event->schedules()->whereNotIn('date', $keptDates)->delete();
+            }
+
+            // V7: a lowered count no longer leaves invisible rows behind. Empty
+            // rows above the new count are removed (filled ones were refused above).
+            foreach ($rangeDays as $date) {
+                $count = $newCountFor($date);
+                if ($count <= 0) {
+                    continue;
+                }
+
+                $extra = $event->assignmentSlots()
+                    ->whereDate('date', $date)
+                    ->where('slot_no', '>', $count)
+                    ->whereNull('guard_id')
+                    ->whereNull('temp_phone')
+                    ->get();
+
+                foreach ($extra as $gone) {
+                    Audit::log('deleted', EventAssignmentSlot::class, (int) $gone->id, $gone->toArray(), ['reason' => 'event_edit_count_lowered']);
+                    $gone->delete();
+                }
             }
         });
 
         return $request->redirect_to === 'guards'
             ? redirect()->route('events.guards', $event)
             : redirect()->route('events.index')->with('success', 'Event updated successfully!');
+    }
+
+    /**
+     * V7: fingerprint of an event's assignment grid. The Assign Guards page
+     * sends back the version it was built from; if anyone changed the grid in
+     * between, the save is refused instead of silently overwriting their work.
+     */
+    public function assignmentsVersion(Event $event): string
+    {
+        $daily = DB::table('events')->where('id', $event->id)->value('daily_guards');
+
+        $slots = DB::table('event_assignment_slots')
+            ->where('event_id', $event->id)
+            ->orderBy('date')
+            ->orderBy('slot_no')
+            ->get(['date', 'slot_no', 'guard_id', 'temp_phone', 'start_time', 'end_time', 'break_hours',
+                   'site_postcode', 'site_name', 'site_address', 'location', 'pay_rate', 'charge_rate', 'expense'])
+            ->map(fn ($s) => array_values((array) $s))
+            ->all();
+
+        return sha1(json_encode([$daily, $slots]));
+    }
+
+    /** V7: minutes since midnight for "HH:MM[:SS]". */
+    private function minutesOf($time): int
+    {
+        $t = substr((string) $time, 0, 5);
+        [$h, $m] = array_map('intval', explode(':', $t) + [0, 0]);
+
+        return $h * 60 + $m;
+    }
+
+    /**
+     * V7: a shift as [start, end) in minutes from midnight of $anchorDate.
+     * An end at or before the start runs past midnight (00:00-00:00 = 24h).
+     */
+    private function shiftInterval(string $date, $start, $end, string $anchorDate): array
+    {
+        $offset = (int) Carbon::parse($anchorDate)->startOfDay()->diffInDays(Carbon::parse($date)->startOfDay(), false) * 1440;
+        $s = $this->minutesOf($start);
+        $e = $this->minutesOf($end);
+        if ($e <= $s) {
+            $e += 1440;
+        }
+
+        return [$offset + $s, $offset + $e];
+    }
+
+    /**
+     * V7: does this guard already hold an active (not cancelled) shift, on ANY
+     * event, that overlaps $start-$end on $date? Shifts that touch end-to-start
+     * (16:00-20:00 then 20:00-05:00) do not overlap. Returns a message or null.
+     */
+    private function overlapMessage(int $guardId, string $date, $start, $end, callable $ignore): ?string
+    {
+        [$a, $b] = $this->shiftInterval($date, $start, $end, $date);
+
+        $candidates = EventShift::query()
+            ->with('event:id,event_name')
+            ->where('guard_id', $guardId)
+            ->whereNull('cancelled_at')
+            ->whereBetween('date', [
+                Carbon::parse($date)->subDay()->toDateString(),
+                Carbon::parse($date)->addDay()->toDateString(),
+            ])
+            ->whereNotNull('start_time')
+            ->whereNotNull('end_time')
+            ->get();
+
+        foreach ($candidates as $shift) {
+            if ($ignore($shift)) {
+                continue;
+            }
+
+            [$c, $d] = $this->shiftInterval(optional($shift->date)->toDateString(), $shift->start_time, $shift->end_time, $date);
+
+            if ($c < $b && $a < $d) {
+                $name = SecurityGuard::withTrashed()->whereKey($guardId)->value('fullname') ?: 'This guard';
+
+                return "Not saved: {$name} is already on " . (optional($shift->event)->event_name ?: 'another event')
+                    . ' on ' . Carbon::parse($shift->date)->format('D j M')
+                    . ' ' . substr((string) $shift->start_time, 0, 5) . '-' . substr((string) $shift->end_time, 0, 5)
+                    . ', which overlaps ' . substr((string) $start, 0, 5) . '-' . substr((string) $end, 0, 5)
+                    . '. Fix or cancel that shift first.';
+            }
+        }
+
+        return null;
+    }
+
+    /** V7: "Fri 31 Oct 2026, Sat 1 Nov 2026" for messages (first 10 only). */
+    private function humanDates(array $dates): string
+    {
+        $out = collect($dates)->sort()->values()->take(10)
+            ->map(fn ($d) => Carbon::parse($d)->format('D j M Y'))
+            ->implode(', ');
+
+        return count($dates) > 10 ? $out . ' and ' . (count($dates) - 10) . ' more' : $out;
     }
 
     public function show(Event $event)

@@ -439,16 +439,26 @@ additionalGlobalAction: 'skip',
 
             if (!this.start_date || !this.end_date) return;
 
-            const start = new Date(this.start_date);
-            const end   = new Date(this.end_date);
+            /*
+             * V7: step through the days in UTC only. The old loop mixed UTC
+             * (new Date('YYYY-MM-DD'), toISOString) with local time (setDate),
+             * so on a PC set to UK/EU time the 25 Oct clock change dropped
+             * 31 Oct from the form, and saving deleted that day's shifts.
+             */
+            const toUtc = (s) => {
+                const p = String(s).slice(0, 10).split('-').map(Number);
+                return p.length === 3 ? Date.UTC(p[0], p[1] - 1, p[2]) : NaN;
+            };
+            const start = toUtc(this.start_date);
+            const end   = toUtc(this.end_date);
 
-            if (isNaN(start.getTime()) || isNaN(end.getTime())) return;
+            if (isNaN(start) || isNaN(end)) return;
             if (start > end) return;
 
             const nextMap = {};
 
-            for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
-                const day = d.toISOString().slice(0, 10);
+            for (let t = start; t <= end; t += 86400000) {
+                const day = new Date(t).toISOString().slice(0, 10);
                 this.days.push(day);
 
                 if (keepExisting && this.dailyGuardsByDate[day] !== undefined && this.dailyGuardsByDate[day] !== null) {

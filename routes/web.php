@@ -328,6 +328,12 @@ Route::middleware('auth')->group(function () {
 
             Route::get('/', [EventController::class, 'index'])->name('index');
 
+            // V7: who changed what on this event (Super Admin only).
+            Route::get('/{event}/history', [\App\Http\Controllers\EventHistoryController::class, 'show'])
+                ->whereNumber('event')
+                ->middleware('role:Super Admin')
+                ->name('history');
+
             // Excel Staff Sheet (MUST be inside /events prefix, so path is "/events/{event}/staff-sheet")
             Route::get('/{event}/staff-sheet', [EventController::class, 'exportStaffSheet'])
                 ->whereNumber('event')
