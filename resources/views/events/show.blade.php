@@ -628,11 +628,34 @@
                 </div>
 
                 <div>
-                    <label class="block text-xs font-semibold text-gray-600 mb-1">Location</label>
-                    <input type="text"
-                           class="w-full rounded border-gray-300"
-                           x-model="form.shift1_location"
-                           placeholder="Enter location">
+                    <label class="block text-xs font-semibold text-gray-600 mb-1">Shift location</label>
+                    <div class="grid grid-cols-1 gap-2">
+                        <input type="text"
+                               class="w-full rounded border-gray-300"
+                               x-model="form.shift1_postcode"
+                               placeholder="Postcode">
+                        <input type="text"
+                               class="w-full rounded border-gray-300"
+                               x-model="form.shift1_site_name"
+                               placeholder="Site name">
+                        <input type="text"
+                               class="w-full rounded border-gray-300"
+                               x-model="form.shift1_site_address"
+                               placeholder="Site address (optional)">
+                    </div>
+                    <p class="mt-1 text-[11px] text-gray-500">Shown on the shift as one line: postcode, site name, address.</p>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-semibold text-gray-600 mb-1">Booked by</label>
+                    <select class="w-full rounded border-gray-300"
+                            x-model="form.booked_by_user_id">
+                        <option value="">— not set —</option>
+                        @foreach(\App\Models\User::shiftBookers() as $booker)
+                            <option value="{{ $booker->id }}">{{ $booker->name }}</option>
+                        @endforeach
+                    </select>
+                    <p class="mt-1 text-[11px] text-gray-500">Who this shift counts for. Defaults to you; change it if you are booking on someone else's behalf.</p>
                 </div>
 
                 <template x-if="errorMessage">
@@ -680,7 +703,10 @@
                 shift1_start: '',
                 shift1_end: '',
                 break_hours: '0',
-                shift1_location: '',
+                shift1_postcode: '',
+                shift1_site_name: '',
+                shift1_site_address: '',
+                booked_by_user_id: '',
             },
 
             openEditor(row) {
@@ -694,7 +720,10 @@
                     shift1_start: row.start_value || '',
                     shift1_end: row.end_value || '',
                     break_hours: row.break_value || '0',
-                    shift1_location: row.location_value || '',
+                    shift1_postcode: row.site_postcode_value || '',
+                    shift1_site_name: row.site_name_value || '',
+                    shift1_site_address: row.site_address_value || '',
+                    booked_by_user_id: row.booked_by_user_id ? String(row.booked_by_user_id) : @json((string) auth()->id()),
                 };
 
                 // V7: what this row held when opened (server refuses if it changed).

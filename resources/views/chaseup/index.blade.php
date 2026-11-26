@@ -616,6 +616,18 @@
                         <p class="mt-1 text-[11px] text-gray-400">Site name and postcode are required when a guard is assigned.</p>
                     </div>
 
+                    {{-- V10-P1: who this shift counts for --}}
+                    <div>
+                        <div class="mb-1 text-xs font-semibold uppercase tracking-wide text-gray-500">Booked by</div>
+                        <select x-model="shiftModal.bookedBy" class="w-full rounded-lg border px-3 py-2 text-sm">
+                            <option value="">&mdash; not set &mdash;</option>
+                            @foreach(\App\Models\User::shiftBookers() as $booker)
+                                <option value="{{ $booker->id }}">{{ $booker->name }}</option>
+                            @endforeach
+                        </select>
+                        <p class="mt-1 text-[11px] text-gray-400">Defaults to you. Change it if you are booking on someone else's behalf.</p>
+                    </div>
+
                     {{-- 5. Rates (real guard only) --}}
                     <div x-show="shiftModal.guardId">
                         <div class="mb-1 text-xs font-semibold uppercase tracking-wide text-gray-500">Rates for this shift</div>
@@ -820,6 +832,7 @@ function chaseupPage(config) {
             eventId: '', eventLabel: '', slotNo: null, date: '',
             guardId: '', origGuardId: '', expectRow: null, tempPhone: '', start: '', end: '', breakHours: '0',
             siteName: '', postcode: '', siteAddress: '',
+            bookedBy: @json((string) auth()->id()),
             guardSearch: '', picking: false,
             payRate: '', chargeRate: '', expense: '',
             orig: { payRate: '', chargeRate: '', expense: '' },
@@ -844,6 +857,7 @@ function chaseupPage(config) {
                 eventId: '', eventLabel: '', slotNo: null, date: config.selectedDate,
                 guardId: '', origGuardId: '', tempPhone: '', start: '', end: '', breakHours: '0',
                 siteName: '', postcode: '', siteAddress: '',
+                bookedBy: @json((string) auth()->id()),
                 guardSearch: '', picking: false,
                 payRate: '', chargeRate: '', expense: '',
                 orig: { payRate: '', chargeRate: '', expense: '' },
@@ -875,6 +889,7 @@ function chaseupPage(config) {
             m.start = row.start_time || '';
             m.end = row.end_time || '';
             m.breakHours = row.break_hours !== null && row.break_hours !== undefined ? String(parseFloat(row.break_hours)) : '0';
+            m.bookedBy = row.booked_by_user_id ? String(row.booked_by_user_id) : @json((string) auth()->id());
             m.siteName = row.site_name || '';
             m.postcode = row.site_postcode || '';
             m.siteAddress = row.site_address || '';
@@ -1034,6 +1049,7 @@ function chaseupPage(config) {
                         shift1_site_name: row.site_name || null,
                         shift1_postcode: row.site_postcode || null,
                         shift1_site_address: row.site_address || null,
+                        booked_by_user_id: row.booked_by_user_id || null,
                         source: 'chaseup',
                         expect_row: {
                             guard_id: row.guard_id || null,
@@ -1089,6 +1105,7 @@ function chaseupPage(config) {
                 shift1_site_name: m.siteName,
                 shift1_postcode: m.postcode,
                 shift1_site_address: m.siteAddress,
+                booked_by_user_id: m.bookedBy || null,
                 source: 'chaseup',
             };
 

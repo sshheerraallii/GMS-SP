@@ -24,6 +24,8 @@ class Kernel extends HttpKernel
             \Illuminate\View\Middleware\ShareErrorsFromSession::class,
             \App\Http\Middleware\VerifyCsrfToken::class,
             \Illuminate\Routing\Middleware\SubstituteBindings::class,
+            // V9: picks the classic or the new shell for this user.
+            \App\Http\Middleware\ApplyUiTheme::class,
         ],
 
         'api' => [

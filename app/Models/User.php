@@ -18,7 +18,36 @@ class User extends Authenticatable
      *
      * @var array<int, string>
      */
+    /**
+     * V10-P1: everyone who may be credited with booking a shift — Super Admin
+     * plus anyone holding shifts.assign (today: Admin, Accountant, Moderator).
+     * Resolved once per request; the user table is small.
+     *
+     * @return \Illuminate\Support\Collection<int,self>
+     */
+    public static function shiftBookers(): \Illuminate\Support\Collection
+    {
+        static $cached = null;
+
+        if ($cached === null) {
+            $cached = static::query()
+                ->orderBy('name')
+                ->get(['id', 'name'])
+                ->filter(fn (self $u) => $u->can('shifts.assign'))
+                ->values();
+        }
+
+        return $cached;
+    }
+
+    /** Is this id someone who may be credited with a booking? */
+    public static function isShiftBooker($id): bool
+    {
+        return $id !== null && static::shiftBookers()->contains('id', (int) $id);
+    }
+
     protected $fillable = [
+        'ui_theme',
         'name',
         'email',
         'contact_email',

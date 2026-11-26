@@ -54,7 +54,7 @@ class ShiftBookingRecorder
                 ->whereNotNull('guard_id')
                 ->whereNotNull('start_time')
                 ->whereNotNull('end_time')
-                ->get(['id', 'guard_id', 'date', 'start_time', 'end_time', 'break_hours', 'shift_no', 'cancelled_at']);
+                ->get(['id', 'guard_id', 'date', 'start_time', 'end_time', 'break_hours', 'shift_no', 'cancelled_at', 'booked_by_user_id']);
 
             foreach ($shifts as $s) {
                 $rows[] = [
@@ -67,6 +67,7 @@ class ShiftBookingRecorder
                     'break'      => (float) ($s->break_hours ?? 0),
                     'slot_no'    => $s->shift_no !== null ? (int) $s->shift_no : null,
                     'cancelled'  => $s->cancelled_at !== null,
+                    'booked_by'  => $s->booked_by_user_id ? (int) $s->booked_by_user_id : null,
                 ];
             }
 
@@ -76,7 +77,7 @@ class ShiftBookingRecorder
                 ->where('temp_phone', '!=', '')
                 ->whereNotNull('start_time')
                 ->whereNotNull('end_time')
-                ->get(['id', 'date', 'slot_no', 'temp_phone', 'start_time', 'end_time', 'break_hours']);
+                ->get(['id', 'date', 'slot_no', 'temp_phone', 'start_time', 'end_time', 'break_hours', 'booked_by_user_id']);
 
             foreach ($slots as $sl) {
                 $rows[] = [
@@ -89,6 +90,7 @@ class ShiftBookingRecorder
                     'break'      => (float) ($sl->break_hours ?? 0),
                     'slot_no'    => $sl->slot_no !== null ? (int) $sl->slot_no : null,
                     'cancelled'  => false,
+                    'booked_by'  => $sl->booked_by_user_id ? (int) $sl->booked_by_user_id : null,
                 ];
             }
         } catch (\Throwable $e) {
@@ -114,6 +116,11 @@ class ShiftBookingRecorder
                 return;
             }
 
+            $creditIds = collect($entries)->pluck('booked_by')->filter()->unique()->values();
+            $creditNames = $creditIds->isEmpty()
+                ? collect()
+                : \App\Models\User::whereIn('id', $creditIds)->pluck('name', 'id');
+
             $guardIds = collect($entries)->pluck('guard_id')->filter()->unique()->values();
             $names    = $guardIds->isEmpty()
                 ? collect()
@@ -126,6 +133,13 @@ class ShiftBookingRecorder
             $insert = [];
 
             foreach ($entries as $e) {
+                // Credited to whoever the row says, falling back to the person
+                // who made the change when the row carries nobody.
+                $creditId   = $e['booked_by'] ?? $user?->id;
+                $creditName = $e['booked_by']
+                    ? ($creditNames[$e['booked_by']] ?? null)
+                    : ($user?->name);
+
                 $insert[] = [
                     'event_id'    => $event->id,
                     'event_name'  => mb_substr((string) $event->event_name, 0, 255),
@@ -140,7 +154,9 @@ class ShiftBookingRecorder
                     'slot_no'     => $e['slot_no'],
                     'action'      => $e['action'],
                     'hours'       => $e['hours'],
-                    'source'      => $source,
+                    'source'           => $source,
+                    'credited_user_id' => $creditId,
+                    'credited_user_name' => $creditName ? mb_substr((string) $creditName, 0, 255) : null,
                     'user_id'     => $user?->id,
                     'user_name'   => $user ? mb_substr((string) $user->name, 0, 255) : null,
                     'ip'          => $ip ?: null,
@@ -195,7 +211,11 @@ class ShiftBookingRecorder
 
                 if ($old['cancelled'] !== $r['cancelled']) {
                     $out[] = self::entry($r, $r['cancelled'] ? 'cancelled' : 'uncancelled', 0.0);
-                } elseif (abs($old['break'] - $r['break']) > 0.001) {
+                } elseif (abs($old['break'] - $r['break']) > 0.001
+                    || ($old['booked_by'] ?? null) !== ($r['booked_by'] ?? null)) {
+                    // Break changed, or the booking was re-credited to someone
+                    // else. Either way: logged, no hours. Hours already
+                    // credited in a past week never move (V8 decision A5).
                     $out[] = self::entry($r, 'edited', 0.0);
                 }
 
@@ -298,6 +318,7 @@ class ShiftBookingRecorder
             'slot_no'    => $r['slot_no'],
             'action'     => $action,
             'hours'      => round($hours, 2),
+            'booked_by'  => $r['booked_by'] ?? null,
         ];
     }
 

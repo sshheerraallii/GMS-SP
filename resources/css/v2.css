@@ -1,0 +1,220 @@
+/* =====================================================================
+   GMS — V9 shell stylesheet.
+
+   Loaded ONLY by resources/views-v2/layouts/default.blade.php. The classic
+   look keeps app.css and is never touched by anything in this file, so the
+   new theme cannot break the old one.
+
+   Order matters:
+     1. Tailwind, so screens not yet rebuilt still have their utilities
+     2. Tokens (light + dark)
+     3. Shell and components used by rebuilt screens
+     4. A compatibility layer that maps the old utility classes onto the
+        tokens, scoped to .v2-legacy, so a screen that has not been rebuilt
+        still looks right inside the new shell
+   ===================================================================== */
+
+@import "tailwindcss";
+
+@source '../views/**/*.blade.php';
+@source '../views-v2/**/*.blade.php';
+@source '../js/**/*.js';
+@source '../../storage/framework/views/*.php';
+
+/* ------------------------------------------------------------------ */
+/* 1. Tokens                                                           */
+/* ------------------------------------------------------------------ */
+:root{
+  --bg:#F3F5FA; --surface:#FFFFFF; --surface-2:#F8FAFD; --surface-3:#EEF1F7;
+  --border:#E2E7F0; --border-strong:#CFD6E4;
+  --text:#0D1426; --muted:#56617A; --faint:#8793AB;
+  --accent:#5B3DF5; --accent-2:#00B5D6; --accent-soft:rgba(91,61,245,.10);
+  --good:#06845C; --good-soft:rgba(6,132,92,.12);
+  --warn:#9A6200; --warn-soft:rgba(197,131,10,.14);
+  --bad:#CC1F3C;  --bad-soft:rgba(204,31,60,.11);
+  --shadow:0 1px 2px rgba(16,24,40,.05), 0 8px 24px -12px rgba(16,24,40,.18);
+  --rail:#0A0F1E; --rail-text:#E7EBF5; --rail-muted:#7D8AA6; --rail-line:rgba(255,255,255,.07);
+  --font-d:'Manrope',ui-sans-serif,system-ui,sans-serif;
+  --font-b:'IBM Plex Sans',ui-sans-serif,system-ui,sans-serif;
+  --r:12px; --r-lg:14px;
+  color-scheme:light;
+}
+:root[data-theme="dark"]{
+  --bg:#070B15; --surface:#0F1526; --surface-2:#131A2D; --surface-3:#1A2238;
+  --border:rgba(255,255,255,.08); --border-strong:rgba(255,255,255,.15);
+  --text:#E9EDF7; --muted:#97A3BD; --faint:#6C7899;
+  --accent:#8B6DFF; --accent-2:#2FD8F2; --accent-soft:rgba(139,109,255,.16);
+  --good:#2FD39B; --good-soft:rgba(47,211,155,.14);
+  --warn:#F0B429; --warn-soft:rgba(240,180,41,.14);
+  --bad:#FF5C78;  --bad-soft:rgba(255,92,120,.14);
+  --shadow:0 1px 0 rgba(255,255,255,.04) inset, 0 18px 40px -24px rgba(0,0,0,.9);
+  --rail:#080C18;
+  color-scheme:dark;
+}
+
+/* ------------------------------------------------------------------ */
+/* 2. Base                                                             */
+/* ------------------------------------------------------------------ */
+html[data-ui="v2"], html[data-ui="v2"] body{height:100%}
+html[data-ui="v2"] body{
+  margin:0;background:var(--bg);color:var(--text);
+  font-family:var(--font-b);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;
+}
+html[data-ui="v2"] h1,html[data-ui="v2"] h2,html[data-ui="v2"] h3,html[data-ui="v2"] h4{
+  font-family:var(--font-d);letter-spacing:-.018em;text-wrap:balance;
+}
+html[data-ui="v2"] :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+.v2-num{font-variant-numeric:tabular-nums}
+
+/* ------------------------------------------------------------------ */
+/* 3. Shell                                                            */
+/* ------------------------------------------------------------------ */
+.v2-app{display:flex;min-height:100%}
+.v2-rail{width:244px;flex:0 0 244px;background:var(--rail);border-right:1px solid var(--rail-line);
+  display:flex;flex-direction:column;position:sticky;top:0;height:100vh;transition:flex-basis .18s ease,width .18s ease}
+.v2-app.min .v2-rail{width:72px;flex-basis:72px}
+.v2-app.min .v2-lbl,.v2-app.min .v2-navgroup,.v2-app.min .v2-brandtxt,.v2-app.min .v2-who{display:none}
+.v2-app.min .v2-nav a{justify-content:center;padding-inline:0}
+
+.v2-brand{display:flex;align-items:center;gap:11px;padding:20px 18px 18px;text-decoration:none}
+.v2-mark{width:34px;height:34px;border-radius:10px;flex:0 0 34px;color:#fff;display:grid;place-items:center;
+  background:linear-gradient(145deg,var(--accent),var(--accent-2));font-family:var(--font-d);font-weight:800;font-size:15px;
+  box-shadow:0 6px 18px -6px var(--accent)}
+.v2-brandtxt b{display:block;font-family:var(--font-d);font-weight:700;color:var(--rail-text);font-size:15px;letter-spacing:-.02em}
+.v2-brandtxt span{display:block;color:var(--rail-muted);font-size:11px;letter-spacing:.06em;text-transform:uppercase}
+
+.v2-nav{padding:4px 12px;overflow-y:auto;flex:1}
+.v2-navgroup{color:var(--rail-muted);font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;padding:16px 10px 7px}
+.v2-nav a{display:flex;align-items:center;gap:11px;padding:9px 11px;border-radius:9px;color:var(--rail-muted);
+  text-decoration:none;font-weight:500;position:relative;transition:background .12s,color .12s}
+.v2-nav a svg{width:18px;height:18px;flex:0 0 18px;stroke:currentColor;fill:none;stroke-width:1.7}
+.v2-nav a:hover{background:rgba(255,255,255,.045);color:var(--rail-text)}
+.v2-nav a.on{background:var(--accent-soft);color:#fff}
+.v2-nav a.on::before{content:"";position:absolute;left:-12px;top:9px;bottom:9px;width:3px;border-radius:0 3px 3px 0;background:var(--accent)}
+.v2-nav a.on svg{color:var(--accent-2)}
+.v2-pip{margin-left:auto;background:var(--bad);color:#fff;font-size:10px;font-weight:700;min-width:19px;height:19px;
+  border-radius:10px;display:grid;place-items:center;padding:0 5px}
+
+.v2-railfoot{border-top:1px solid var(--rail-line);padding:12px;display:flex;align-items:center;gap:10px}
+.v2-who{min-width:0;flex:1}
+.v2-who b{display:block;color:var(--rail-text);font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.v2-who span{display:block;color:var(--rail-muted);font-size:11px}
+.v2-av{width:32px;height:32px;border-radius:9px;flex:0 0 32px;display:grid;place-items:center;color:#fff;
+  font-family:var(--font-d);font-weight:700;font-size:12px;background:linear-gradient(145deg,#2E3A57,#18203A)}
+
+.v2-main{flex:1;min-width:0;display:flex;flex-direction:column}
+.v2-top{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:12px;padding:14px 26px;
+  background:var(--bg);border-bottom:1px solid var(--border)}
+@supports (backdrop-filter:blur(1px)){
+  .v2-top{background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(12px)}
+}
+.v2-crumb{font-size:11px;color:var(--faint);letter-spacing:.07em;text-transform:uppercase;font-weight:600}
+.v2-top h1{font-size:19px;font-weight:700;margin:0}
+.v2-spacer{margin-left:auto}
+.v2-content{padding:24px 26px 56px;flex:1}
+
+/* ------------------------------------------------------------------ */
+/* 4. Components                                                       */
+/* ------------------------------------------------------------------ */
+.v2-icon{width:34px;height:34px;border-radius:9px;border:1px solid var(--border);background:var(--surface);
+  color:var(--muted);display:grid;place-items:center;position:relative;cursor:pointer}
+.v2-icon:hover{color:var(--text);border-color:var(--border-strong)}
+.v2-icon svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.7}
+.v2-dot{position:absolute;top:7px;right:7px;width:7px;height:7px;border-radius:50%;background:var(--bad);box-shadow:0 0 0 2px var(--surface)}
+
+.v2-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--shadow)}
+.v2-cardh{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid var(--border)}
+.v2-cardh h3{font-size:14px;font-weight:700;margin:0}
+.v2-sub{font-size:12px;color:var(--faint)}
+
+.v2-btn{height:34px;padding:0 14px;border-radius:9px;border:1px solid transparent;background:var(--accent);color:#fff;
+  font-weight:600;font-size:13px;display:inline-flex;align-items:center;gap:7px;cursor:pointer;text-decoration:none;
+  box-shadow:0 6px 16px -8px var(--accent)}
+.v2-btn:hover{filter:brightness(1.07)}
+.v2-btn svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.9}
+.v2-btn.ghost{background:var(--surface);border-color:var(--border);color:var(--text);box-shadow:none}
+.v2-btn.ghost:hover{border-color:var(--border-strong);background:var(--surface-2)}
+
+.v2-pill{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:600;padding:3px 9px;border-radius:99px;white-space:nowrap}
+.v2-pill.g{background:var(--good-soft);color:var(--good)}
+.v2-pill.w{background:var(--warn-soft);color:var(--warn)}
+.v2-pill.b{background:var(--bad-soft);color:var(--bad)}
+.v2-pill.n{background:var(--surface-3);color:var(--muted)}
+.v2-pill.a{background:var(--accent-soft);color:var(--accent)}
+.v2-pill i{width:6px;height:6px;border-radius:50%;background:currentColor}
+.v2-chip{font-size:11px;font-weight:600;padding:2px 8px;border-radius:7px;background:var(--surface-3);color:var(--muted)}
+.v2-ini{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:700;
+  font-family:var(--font-d);flex:0 0 28px;background:var(--accent-soft);color:var(--accent)}
+
+.v2-flash{display:flex;gap:11px;align-items:flex-start;padding:12px 15px;border-radius:var(--r);margin-bottom:18px;font-size:13.5px}
+.v2-flash.ok{background:var(--good-soft);border:1px solid var(--good);color:var(--text)}
+.v2-flash.err{background:var(--bad-soft);border:1px solid var(--bad);color:var(--text)}
+
+/* ------------------------------------------------------------------ */
+/* 5. Compatibility: screens not yet rebuilt                           */
+/*    Only bites elements that carry the old classes, so rebuilt       */
+/*    screens using .v2-* are unaffected.                              */
+/* ------------------------------------------------------------------ */
+.v2-legacy{color:var(--text)}
+.v2-legacy .bg-white{background-color:var(--surface)!important}
+.v2-legacy .bg-gray-50{background-color:var(--surface-2)!important}
+.v2-legacy .bg-gray-100{background-color:var(--surface-3)!important}
+.v2-legacy .bg-gray-200{background-color:var(--surface-3)!important}
+.v2-legacy .bg-gray-800,.v2-legacy .bg-gray-900{background-color:var(--rail)!important;color:#fff}
+.v2-legacy .hover\:bg-gray-50:hover{background-color:var(--surface-2)!important}
+.v2-legacy .hover\:bg-gray-100:hover{background-color:var(--surface-3)!important}
+
+.v2-legacy .text-gray-900,.v2-legacy .text-gray-800{color:var(--text)!important}
+.v2-legacy .text-gray-700,.v2-legacy .text-gray-600{color:var(--muted)!important}
+.v2-legacy .text-gray-500,.v2-legacy .text-gray-400{color:var(--faint)!important}
+
+.v2-legacy .border,.v2-legacy .border-b,.v2-legacy .border-t,
+.v2-legacy .border-l,.v2-legacy .border-r{border-color:var(--border)}
+.v2-legacy .border-gray-200,.v2-legacy .border-gray-300{border-color:var(--border)!important}
+.v2-legacy .divide-y > * + *{border-color:var(--border)}
+
+/* Accent: the old views still carry emerald-* class names. */
+.v2-legacy .bg-emerald-600,.v2-legacy .bg-emerald-500{background-color:var(--accent)!important;color:#fff}
+.v2-legacy .bg-emerald-50,.v2-legacy .bg-emerald-100{background-color:var(--accent-soft)!important}
+.v2-legacy .text-emerald-600,.v2-legacy .text-emerald-700,
+.v2-legacy .text-emerald-800,.v2-legacy .text-emerald-900,
+.v2-legacy .text-emerald-400{color:var(--accent)!important}
+.v2-legacy .border-emerald-200,.v2-legacy .border-emerald-300{border-color:var(--accent)!important}
+.v2-legacy .hover\:bg-emerald-700:hover,.v2-legacy .hover\:bg-emerald-100:hover{filter:brightness(1.08)}
+
+/* Status colours used by flash blocks and badges in old views. */
+.v2-legacy .bg-green-100{background-color:var(--good-soft)!important}
+.v2-legacy .text-green-800,.v2-legacy .text-green-700{color:var(--good)!important}
+.v2-legacy .border-green-400{border-color:var(--good)!important}
+.v2-legacy .bg-red-100{background-color:var(--bad-soft)!important}
+.v2-legacy .text-red-800,.v2-legacy .text-red-700,.v2-legacy .text-red-600{color:var(--bad)!important}
+.v2-legacy .border-red-400,.v2-legacy .border-red-300{border-color:var(--bad)!important}
+.v2-legacy .bg-amber-50,.v2-legacy .bg-yellow-50{background-color:var(--warn-soft)!important}
+.v2-legacy .text-amber-700,.v2-legacy .text-amber-800,.v2-legacy .text-yellow-800{color:var(--warn)!important}
+.v2-legacy .border-amber-200,.v2-legacy .border-amber-300{border-color:var(--warn)!important}
+
+/* Tables and form controls in old views. */
+.v2-legacy table{color:var(--text)}
+.v2-legacy thead th{background:var(--surface-2);color:var(--faint);border-color:var(--border)}
+.v2-legacy tbody tr:hover{background:var(--surface-2)}
+.v2-legacy td,.v2-legacy th{border-color:var(--border)}
+.v2-legacy input,.v2-legacy select,.v2-legacy textarea{
+  background:var(--surface);color:var(--text);border-color:var(--border)}
+.v2-legacy input::placeholder,.v2-legacy textarea::placeholder{color:var(--faint)}
+.v2-legacy .shadow,.v2-legacy .shadow-sm,.v2-legacy .shadow-md{box-shadow:var(--shadow)!important}
+
+/* ------------------------------------------------------------------ */
+/* 6. Responsive                                                       */
+/* ------------------------------------------------------------------ */
+@media(max-width:1100px){
+  .v2-rail{position:fixed;z-index:60;transform:translateX(-100%)}
+  .v2-app.open .v2-rail{transform:none}
+  .v2-main{width:100%}
+}
+@media(max-width:620px){
+  .v2-content{padding:18px 14px 44px}
+  .v2-top{padding:12px 14px}
+}
+@media(prefers-reduced-motion:reduce){
+  html[data-ui="v2"] *{transition:none!important}
+}

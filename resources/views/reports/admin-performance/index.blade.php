@@ -145,6 +145,14 @@
                                         @if($b->action === 'guard_swapped')
                                             <span class="text-gray-400">(swap)</span>
                                         @endif
+                                        {{-- V10-P1: one admin booking for another. Super Admin only;
+                                             this whole page is already Super Admin. --}}
+                                        @if($b->enteredOnBehalf())
+                                            <details class="inline">
+                                                <summary class="cursor-pointer select-none text-[11px] text-gray-500">on behalf</summary>
+                                                <span class="text-[11px] text-gray-500">entered by {{ $b->user_name ?: ('user #' . $b->user_id) }}</span>
+                                            </details>
+                                        @endif
                                     </td>
                                     <td class="px-3 py-2 tabular-nums text-gray-700">{{ substr((string) $b->start_time, 0, 5) }}–{{ substr((string) $b->end_time, 0, 5) }}</td>
                                     <td class="px-3 py-2 text-right tabular-nums text-gray-700">{{ number_format((float) $b->hours, 2) }}</td>

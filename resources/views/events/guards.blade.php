@@ -14,7 +14,8 @@
         @js(auth()->user()->can('shifts.assign')),
         @js($eventRates ?? []),
         @js((bool) ($canSeeCharge ?? false)),
-        @js((bool) ($canSeeExpense ?? false))
+        @js((bool) ($canSeeExpense ?? false)),
+        @js(auth()->id())
      )"
      x-init="init()">
 
@@ -198,6 +199,7 @@
                                         </div>
                                     </div>
                                     @include('events.partials.shift-money-inputs')
+                                    @include('events.partials.shift-booked-by')
                                     
                             {{-- Per shift save button --}}
         @can('shifts.assign')
@@ -283,6 +285,7 @@
                                         </div>
                                     </div>
                                     @include('events.partials.shift-money-inputs')
+                                    @include('events.partials.shift-booked-by')
                                     
                                      {{-- Per shift save button--}}
         @can('shifts.assign')
@@ -514,7 +517,7 @@
 @include('events.partials.import-additional-days')
 
 <script>
-function guardAssignment(dailyGuards, guards, shiftMode, existingAssignments, canAssign, eventRates, canSeeCharge, canSeeExpense) {
+function guardAssignment(dailyGuards, guards, shiftMode, existingAssignments, canAssign, eventRates, canSeeCharge, canSeeExpense, currentUserId) {
     let assigned = {};
 
     for (let date in dailyGuards) {
@@ -530,7 +533,8 @@ function guardAssignment(dailyGuards, guards, shiftMode, existingAssignments, ca
             shift1SiteAddress: '',
             payRate: '',
             chargeRate: '',
-            expense: ''
+            expense: '',
+            bookedBy: currentUserId ? String(currentUserId) : ''
         }));
     }
 
@@ -557,6 +561,7 @@ function guardAssignment(dailyGuards, guards, shiftMode, existingAssignments, ca
                 payRate: (row.shift_pay_rate !== null && row.shift_pay_rate !== undefined && row.shift_pay_rate !== '') ? String(parseFloat(row.shift_pay_rate)) : '',
                 chargeRate: (row.shift_charge_rate !== null && row.shift_charge_rate !== undefined && row.shift_charge_rate !== '') ? String(parseFloat(row.shift_charge_rate)) : '',
                 expense: (row.shift_expense !== null && row.shift_expense !== undefined && row.shift_expense !== '') ? String(parseFloat(row.shift_expense)) : '',
+                bookedBy: row.booked_by_user_id ? String(row.booked_by_user_id) : (currentUserId ? String(currentUserId) : ''),
             };
         });
     }
@@ -1062,6 +1067,7 @@ saveRowNow(date, index) {
         shift1_site_name: row.shift1SiteName ? String(row.shift1SiteName).trim() : null,
         shift1_site_address: row.shift1SiteAddress ? String(row.shift1SiteAddress).trim() : null,
         shift_pay_rate: (row.payRate === '' || row.payRate === null || row.payRate === undefined) ? null : row.payRate,
+        booked_by_user_id: row.bookedBy || null,
         expected_version: this.version,
     };
     if (this.canSeeCharge) payload.shift_charge_rate = (row.chargeRate === '' || row.chargeRate === null || row.chargeRate === undefined) ? null : row.chargeRate;
@@ -1154,6 +1160,7 @@ saveRowNow(date, index) {
                     shift1_site_name: g.shift1SiteName ? String(g.shift1SiteName).trim() : null,
                     shift1_site_address: g.shift1SiteAddress ? String(g.shift1SiteAddress).trim() : null,
                     shift_pay_rate: (g.payRate === '' || g.payRate === null || g.payRate === undefined) ? null : g.payRate,
+                    booked_by_user_id: g.bookedBy || null,
                     };
                     if (this.canSeeCharge) item.shift_charge_rate = (g.chargeRate === '' || g.chargeRate === null || g.chargeRate === undefined) ? null : g.chargeRate;
                     if (this.canSeeExpense) item.shift_expense = (g.expense === '' || g.expense === null || g.expense === undefined) ? null : g.expense;

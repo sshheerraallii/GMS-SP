@@ -69,14 +69,15 @@ class AdminPerformanceReport
     {
         [$from, $to] = [$week['from_utc'], $week['to_utc']];
 
+        // V10-P1: credited to whoever the row names, not whoever clicked.
         $booked = ShiftBookingLog::query()
             ->crediting()
             ->whereBetween('created_at', [$from, $to])
-            ->whereNotNull('user_id')
-            ->selectRaw('user_id, COUNT(*) as shifts, COALESCE(SUM(hours), 0) as hours')
-            ->groupBy('user_id')
+            ->whereNotNull('credited_user_id')
+            ->selectRaw('credited_user_id, COUNT(*) as shifts, COALESCE(SUM(hours), 0) as hours')
+            ->groupBy('credited_user_id')
             ->get()
-            ->keyBy('user_id');
+            ->keyBy('credited_user_id');
 
         $completed  = self::countTaskEvents('completed', 'user_id', $from, $to);
         $handedOver = self::countTaskEvents('passed_on', 'user_id', $from, $to);
@@ -115,9 +116,9 @@ class AdminPerformanceReport
 
         // A user row can outlive the user: fall back to the name the log kept.
         $fallback = ShiftBookingLog::query()
-            ->whereIn('user_id', $ids->all())
-            ->whereNotNull('user_name')
-            ->pluck('user_name', 'user_id');
+            ->whereIn('credited_user_id', $ids->all())
+            ->whereNotNull('credited_user_name')
+            ->pluck('credited_user_name', 'credited_user_id');
 
         return $ids->map(function (int $id) use ($users, $fallback, $booked, $completed, $handedOver, $received, $created, $handoffs) {
             $user = $users->get($id);
@@ -180,7 +181,7 @@ class AdminPerformanceReport
     {
         return ShiftBookingLog::query()
             ->crediting()
-            ->where('user_id', $userId)
+            ->where('credited_user_id', $userId)
             ->whereBetween('created_at', [$week['from_utc'], $week['to_utc']])
             ->orderBy('created_at')
             ->get();

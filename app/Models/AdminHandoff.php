@@ -85,7 +85,7 @@ class AdminHandoff extends Model
     {
         return ShiftBookingLog::query()
             ->crediting()
-            ->where('user_id', $userId)
+            ->where('credited_user_id', $userId)   // V10-P1: credited, not clicked
             ->where('created_at', '>', $from)
             ->where('created_at', '<=', $to);
     }
@@ -119,7 +119,7 @@ class AdminHandoff extends Model
 
         $rows = ShiftBookingLog::query()
             ->crediting()
-            ->whereIn('user_id', $list->pluck('user_id')->unique()->values()->all())
+            ->whereIn('credited_user_id', $list->pluck('user_id')->unique()->values()->all())
             ->where('created_at', '>', $list->min(fn ($h) => $h->window_from))
             ->where('created_at', '<=', $list->max(fn ($h) => $h->window_to))
             ->orderBy('date')
@@ -130,7 +130,7 @@ class AdminHandoff extends Model
 
         foreach ($list as $h) {
             $out[(int) $h->id] = $rows
-                ->filter(fn ($r) => (int) $r->user_id === (int) $h->user_id
+                ->filter(fn ($r) => (int) $r->credited_user_id === (int) $h->user_id
                     && $r->created_at > $h->window_from
                     && $r->created_at <= $h->window_to)
                 ->values();

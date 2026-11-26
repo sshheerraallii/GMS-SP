@@ -25,6 +25,7 @@ class ShiftBookingLog extends Model
         'guard_id', 'guard_name', 'temp_phone',
         'start_time', 'end_time', 'break_hours', 'slot_no',
         'action', 'hours', 'source',
+        'credited_user_id', 'credited_user_name',
         'user_id', 'user_name', 'ip', 'created_at',
     ];
 
@@ -43,6 +44,20 @@ class ShiftBookingLog extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
+    }
+
+    /** Who the booking is credited to (may differ from who entered it). */
+    public function creditedUser(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'credited_user_id');
+    }
+
+    /** True when one admin entered this on another's behalf. */
+    public function enteredOnBehalf(): bool
+    {
+        return $this->credited_user_id
+            && $this->user_id
+            && (int) $this->credited_user_id !== (int) $this->user_id;
     }
 
     /** Who the shift was for, however it was booked. */

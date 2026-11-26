@@ -113,6 +113,14 @@ Route::middleware('auth')->group(function () {
 
     /*
     |--------------------------------------------------------------------------
+    | V9: switch between the classic look and the new one. Per user, saved on
+    | the user row, default classic.
+    |--------------------------------------------------------------------------
+    */
+    Route::post('/ui-theme', [\App\Http\Controllers\UiThemeController::class, 'switch'])->name('ui-theme.switch');
+
+    /*
+    |--------------------------------------------------------------------------
     | Logout
     |--------------------------------------------------------------------------
     */

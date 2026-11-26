@@ -124,6 +124,7 @@ class ChaseupController extends Controller
                 // V6-P2: what the Edit shift popup needs.
                 'slot_no'            => $slot ? (int) $slot->slot_no : null,
                 'guard_id'           => $shift->guard_id ? (int) $shift->guard_id : null,
+                'booked_by_user_id'  => $shift->booked_by_user_id,
                 'site_name'          => $shift->site_name,
                 'site_postcode'      => $shift->site_postcode,
                 'site_address'       => $shift->site_address,
@@ -377,6 +378,7 @@ class ChaseupController extends Controller
                     'end_time'           => $end,
                     'break_hours'        => $break,
                     'total_hours'        => $this->calculateTotalHours($date, $start, $end, $break),
+                    'booked_by_user_id'  => $slot?->booked_by_user_id,
                     'site_name'          => $slot?->site_name,
                     'site_postcode'      => $slot?->site_postcode,
                     'site_address'       => $slot?->site_address,

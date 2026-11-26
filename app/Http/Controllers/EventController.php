@@ -591,6 +591,40 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
      * site fields, in the order Site Name, Postcode, Site Address.
      * Empty segments are dropped. Returns null when all are empty.
      */
+    /**
+     * V10-P1: who this row is credited to.
+     *
+     * Admins book on each other's behalf, so the credited person is chosen on
+     * the row. Rules, in order:
+     *   - key not sent at all  -> keep what the row already has
+     *   - sent, and a valid booker -> use it
+     *   - sent empty -> keep what the row already has, and only when the row
+     *     has nobody (a new shift) fall back to whoever is signed in
+     */
+    private function resolveBookedBy(array $validated, $oldSlot, string $key = 'booked_by_user_id'): ?int
+    {
+        $existing = optional($oldSlot)->booked_by_user_id
+            ? (int) optional($oldSlot)->booked_by_user_id
+            : null;
+
+        return $this->pickBookedBy(
+            array_key_exists($key, $validated) ? $validated[$key] : null,
+            $existing
+        );
+    }
+
+    /** Sent value if it is a valid booker, else what was already there, else the signed-in user. */
+    private function pickBookedBy($sent, ?int $existing): ?int
+    {
+        $sent = ($sent === null || $sent === '') ? null : (int) $sent;
+
+        if ($sent && \App\Models\User::isShiftBooker($sent)) {
+            return $sent;
+        }
+
+        return $existing ?? auth()->id();
+    }
+
     private function composeLocation($siteName, $postcode, $siteAddress): ?string
     {
         $parts = array_filter(
@@ -919,6 +953,7 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
                     'shift_pay_rate'      => $slot->pay_rate,
                     'shift_charge_rate'   => $canSeeCharge ? $slot->charge_rate : null,
                     'shift_expense'       => $canSeeExpense ? $slot->expense : null,
+                    'booked_by_user_id'   => $slot->booked_by_user_id,
                     'guard_id'            => $slot->guard_id,
                     'temp_phone'          => $slot->temp_phone,
                     'shift1_start'        => $slot->start_time,
@@ -1074,6 +1109,7 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
             'assignments.*.*.shift_expense'     => 'nullable|numeric|min:0|max:99999999.99',
             'assignments.*.*.shift1_postcode'     => 'nullable|string|max:255',
             'assignments.*.*.shift1_site_name'    => 'nullable|string|max:255',
+            'assignments.*.*.booked_by_user_id'   => 'nullable|integer|exists:users,id',
             'assignments.*.*.shift1_site_address' => 'nullable|string|max:255',
             // V7: the grid version this page was built from. A page opened before
             // V7 does not send it and is refused (it may be out of date).
@@ -1206,6 +1242,19 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
         $oldSlotsByPosition = $event->assignmentSlots()->get()
             ->keyBy(fn ($sl) => optional($sl->date)->toDateString() . '|' . (int) $sl->slot_no);
 
+        /*
+         * V10-P1: this method deletes every slot and recreates them, so the
+         * credited person has to be carried across. The grid posts it back per
+         * row; this map is the safety net for anything it does not send.
+         */
+        $oldBookedByPosition = [];
+        foreach ($event->assignmentSlots()->get(['date', 'slot_no', 'booked_by_user_id']) as $oldSlotRow) {
+            if ($oldSlotRow->booked_by_user_id) {
+                $key = optional($oldSlotRow->date)->toDateString() . '|' . (int) $oldSlotRow->slot_no;
+                $oldBookedByPosition[$key] = (int) $oldSlotRow->booked_by_user_id;
+            }
+        }
+
         $moneyByPosition = [];
         foreach ($validated['assignments'] as $mDate => $mRows) {
             foreach (array_values($mRows) as $mIndex => $mRow) {
@@ -1225,7 +1274,7 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
         $v8Before = ShiftBookingRecorder::snapshot($event->id);
 
         try {
-        DB::transaction(function () use ($validated, $event, $requestedGuardIds, $oldLocationByDateGuard, $cancellationSnapshot, $moneyByPosition) {
+        DB::transaction(function () use ($validated, $event, $requestedGuardIds, $oldLocationByDateGuard, $cancellationSnapshot, $moneyByPosition, $oldBookedByPosition) {
             // V7: lock, then refuse a stale page.
             Event::whereKey($event->id)->lockForUpdate()->first();
 
@@ -1281,6 +1330,10 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
                         'site_name'     => $row['shift1_site_name'] ?? null,
                         'site_address'  => $row['shift1_site_address'] ?? null,
                         'location'      => $finalLocation,
+                        'booked_by_user_id' => $this->pickBookedBy(
+                            $row['booked_by_user_id'] ?? null,
+                            $oldBookedByPosition[$date . '|' . ($index + 1)] ?? null
+                        ),
                     ]);
                 }
             }
@@ -1312,6 +1365,10 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
                             'site_name'     => $row['shift1_site_name'] ?? null,
                             'site_address'  => $row['shift1_site_address'] ?? null,
                             'location'      => $finalLocation,
+                            'booked_by_user_id' => $this->pickBookedBy(
+                                $row['booked_by_user_id'] ?? null,
+                                $oldBookedByPosition[$date . '|' . ($rowIndex + 1)] ?? null
+                            ),
                         ]);
                     }
                 }
@@ -1424,6 +1481,7 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
         'shift_expense'     => 'nullable|numeric|min:0|max:99999999.99',
         'shift1_postcode'     => 'nullable|string|max:255',
         'shift1_site_name'    => 'nullable|string|max:255',
+        'booked_by_user_id'   => 'nullable|integer|exists:users,id',
         'shift1_site_address' => 'nullable|string|max:255',
         // V6-P2 (chaseup Edit shift): explicit Active / Cancelled for the saved shift.
         // Not sent by the event page, whose behaviour is unchanged.
@@ -1466,6 +1524,9 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
         ? (trim((string) ($validated['shift1_site_name'] ?? '')) ?: null) : optional($oldSlot)->site_name;
     $siteAddress = array_key_exists('shift1_site_address', $validated)
         ? (trim((string) ($validated['shift1_site_address'] ?? '')) ?: null) : optional($oldSlot)->site_address;
+
+    // V10-P1: credited person for this row.
+    $bookedBy = $this->resolveBookedBy($validated, $oldSlot);
 
     $oldValues = $oldSlot ? [
         'date'        => optional($oldSlot->date)->toDateString(),
@@ -1583,7 +1644,7 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
     $v8Before = ShiftBookingRecorder::snapshot($event->id);
 
     try {
-    DB::transaction(function () use ($event, $date, $slotNo, $guardId, $tempPhone, $startTime, $endTime, $breakHours, $location, $sitePostcode, $siteName, $siteAddress, $cancellationSnapshot, $money, $oldSlot, $shiftStatus, $expectedVersion, $expectRow) {
+    DB::transaction(function () use ($event, $date, $slotNo, $guardId, $tempPhone, $startTime, $endTime, $breakHours, $location, $sitePostcode, $siteName, $siteAddress, $cancellationSnapshot, $money, $oldSlot, $shiftStatus, $expectedVersion, $expectRow, $bookedBy) {
         // V7: serialise grid writes per event; refuse a stale Assign Guards page.
         Event::whereKey($event->id)->lockForUpdate()->first();
 
@@ -1634,6 +1695,7 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
                 'site_name'     => $siteName,
                 'site_address'  => $siteAddress,
                 'location'      => $location,
+                'booked_by_user_id' => $bookedBy,
             ]
         );
 
@@ -1684,6 +1746,7 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
                 'site_name'     => $siteName,
                 'site_address'  => $siteAddress,
                 'location'      => $location,
+                'booked_by_user_id' => $bookedBy,
             ]);
         }
 
@@ -2532,6 +2595,10 @@ private function syncImportedSlotShift(Event $event, string $date, int $slotNo, 
     'end_value'      => $slot?->end_time ? substr((string) $slot->end_time, 0, 5) : '',
     'break_value'    => $slot && $slot->break_hours !== null ? (string) (float) $slot->break_hours : '0',
     'location_value' => $slot?->location ?: '',
+    'site_postcode_value' => $slot?->site_postcode ?: '',
+    'site_name_value'     => $slot?->site_name ?: '',
+    'site_address_value'  => $slot?->site_address ?: '',
+    'booked_by_user_id' => $slot?->booked_by_user_id,
 
     'issues'      => $rowIssues,
     'is_red'      => !empty($rowIssues),

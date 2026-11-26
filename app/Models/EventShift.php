@@ -19,6 +19,7 @@ class EventShift extends Model
         'start_time',
         'end_time',
         'break_hours',
+        'booked_by_user_id',
         'pay_rate',
         'charge_rate',
         'expense',
