@@ -3,6 +3,15 @@
 @section('title', 'Home')
 
 @section('content')
+<div class="max-w-7xl mx-auto mt-6 space-y-6">
+    {{-- V8: admin desk (Admin + Super Admin only) --}}
+    @if($showAdminDesk)
+        @include('partials.admin-performance-mine')
+        @include('partials.admin-tasks')
+        @include('partials.admin-handoffs')
+    @endif
+</div>
+
 {{-- V6-P3: company-wide hours assigned to guards, 1st of this month to today. No finance. --}}
 <div class="max-w-7xl mx-auto mt-6 space-y-6">
     <div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">

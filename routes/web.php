@@ -50,6 +50,69 @@ Route::middleware('auth')->group(function () {
 
     /*
     |--------------------------------------------------------------------------
+    | V8-P2: Admin pending tasks. Create / complete / pass on: Admin +
+    | Super Admin. Reopen / edit / delete: Super Admin only.
+    |--------------------------------------------------------------------------
+    */
+    Route::middleware('can:manage-admin-tasks')
+        ->prefix('admin-tasks')
+        ->name('admin-tasks.')
+        ->group(function () {
+            Route::post('/', [\App\Http\Controllers\AdminTaskController::class, 'store'])->name('store');
+
+            Route::post('/{adminTask}/complete', [\App\Http\Controllers\AdminTaskController::class, 'complete'])
+                ->whereNumber('adminTask')->name('complete');
+
+            Route::post('/{adminTask}/pass-on', [\App\Http\Controllers\AdminTaskController::class, 'passOn'])
+                ->whereNumber('adminTask')->name('passOn');
+
+            Route::post('/{adminTask}/reopen', [\App\Http\Controllers\AdminTaskController::class, 'reopen'])
+                ->whereNumber('adminTask')->middleware('role:Super Admin')->name('reopen');
+
+            Route::put('/{adminTask}', [\App\Http\Controllers\AdminTaskController::class, 'update'])
+                ->whereNumber('adminTask')->middleware('role:Super Admin')->name('update');
+
+            Route::delete('/{adminTask}', [\App\Http\Controllers\AdminTaskController::class, 'destroy'])
+                ->whereNumber('adminTask')->middleware('role:Super Admin')->name('destroy');
+        });
+
+    /*
+    |--------------------------------------------------------------------------
+    | V8-P4: Admin Staff's Performance Report — Super Admin only. Admins see
+    | their own week on the homepage instead.
+    |--------------------------------------------------------------------------
+    */
+    Route::middleware('role:Super Admin')
+        ->prefix('reports/admin-performance')
+        ->name('reports.adminPerformance.')
+        ->group(function () {
+            Route::get('/', [\App\Http\Controllers\Reports\AdminPerformanceController::class, 'index'])->name('index');
+            Route::get('/excel', [\App\Http\Controllers\Reports\AdminPerformanceController::class, 'exportExcel'])->name('excel');
+            Route::get('/pdf', [\App\Http\Controllers\Reports\AdminPerformanceController::class, 'exportPdf'])->name('pdf');
+        });
+
+    /*
+    |--------------------------------------------------------------------------
+    | V8-P3: shift handoffs. Submitting is Admin + Super Admin and is blocked
+    | while the author holds a pending task. The full history page and
+    | deleting are Super Admin only.
+    |--------------------------------------------------------------------------
+    */
+    Route::post('/handoffs', [\App\Http\Controllers\AdminHandoffController::class, 'store'])
+        ->middleware('can:manage-admin-tasks')
+        ->name('handoffs.store');
+
+    Route::get('/handoffs', [\App\Http\Controllers\AdminHandoffController::class, 'index'])
+        ->middleware('role:Super Admin')
+        ->name('handoffs.index');
+
+    Route::delete('/handoffs/{adminHandoff}', [\App\Http\Controllers\AdminHandoffController::class, 'destroy'])
+        ->whereNumber('adminHandoff')
+        ->middleware('role:Super Admin')
+        ->name('handoffs.destroy');
+
+    /*
+    |--------------------------------------------------------------------------
     | Logout
     |--------------------------------------------------------------------------
     */

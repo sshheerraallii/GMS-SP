@@ -12,6 +12,7 @@ use App\Models\EventAssignmentSlot;
 use App\Models\SecurityGuard;
 use App\Models\Supplier;
 use App\Support\Audit;
+use App\Services\ShiftBookingRecorder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Maatwebsite\Excel\Facades\Excel;
@@ -700,7 +701,11 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
 
         $currentlyCancelled = $shifts->every(fn ($s) => $s->cancelled_at !== null);
 
+        $v8Before = ShiftBookingRecorder::snapshot($event->id);
+
         $scope()->update(['cancelled_at' => $currentlyCancelled ? null : now()]);
+
+        ShiftBookingRecorder::record($event, $v8Before, 'cancel');
 
         // V7: cancel / un-cancel is now part of the audit trail.
         Audit::log(
@@ -759,6 +764,8 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
         $guardId = (int) $data['guard_id'];
         $slotNo  = (int) $data['slot_no'];
         $hm      = fn ($t) => $t ? substr((string) $t, 0, 5) : '';
+
+        $v8Before = ShiftBookingRecorder::snapshot($event->id);
 
         $result = DB::transaction(function () use ($event, $date, $guardId, $slotNo, $data, $hm) {
             // Serialise with every other write to this event's grid.
@@ -869,6 +876,8 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
 
             return 'deleted';
         });
+
+        ShiftBookingRecorder::record($event, $v8Before, 'delete');
 
         if ($result === 'changed') {
             return back()->with('error', 'Not deleted: that row was changed by someone else after this page was opened. Reload the page and check before deleting.');
@@ -1211,6 +1220,10 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
             }
         }
 
+        // V8-P1: booking attribution is diffed around the save, because this
+        // method deletes every slot and shift and recreates them.
+        $v8Before = ShiftBookingRecorder::snapshot($event->id);
+
         try {
         DB::transaction(function () use ($validated, $event, $requestedGuardIds, $oldLocationByDateGuard, $cancellationSnapshot, $moneyByPosition) {
             // V7: lock, then refuse a stale page.
@@ -1311,6 +1324,10 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
         }
 
         $event->load(['guards', 'shifts', 'assignmentSlots']);
+
+        // V8-P1: unchanged rows produce no log entry, so a bulk save never
+        // re-credits shifts that were already booked by someone else.
+        ShiftBookingRecorder::record($event, $v8Before, 'bulk_save');
 
         try {
             $newTemps = $event->assignmentSlots->pluck('temp_phone')->filter()->all();
@@ -1562,6 +1579,9 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
     $expectedVersion = $validated['expected_version'] ?? null;
     $expectRow = $request->has('expect_row') ? (array) ($validated['expect_row'] ?? []) : null;
 
+    // V8-P1: booking attribution is diffed around the save.
+    $v8Before = ShiftBookingRecorder::snapshot($event->id);
+
     try {
     DB::transaction(function () use ($event, $date, $slotNo, $guardId, $tempPhone, $startTime, $endTime, $breakHours, $location, $sitePostcode, $siteName, $siteAddress, $cancellationSnapshot, $money, $oldSlot, $shiftStatus, $expectedVersion, $expectRow) {
         // V7: serialise grid writes per event; refuse a stale Assign Guards page.
@@ -1715,6 +1735,12 @@ $locationValue = $assoc['location'] ?? $assoc['shift_location'] ?? $assoc['site_
         ->whereDate('date', $date)
         ->where('slot_no', $slotNo)
         ->first();
+
+    ShiftBookingRecorder::record(
+        $event,
+        $v8Before,
+        $request->input('source') === 'chaseup' ? 'chaseup' : 'slot_save'
+    );
 
     $this->notifySlotChange($event, $oldSlot, $newSlot, $request);
 
@@ -1891,6 +1917,8 @@ public function importAdditionalDays(Request $request, Event $event)
 
     $cancellationSnapshot = $this->snapshotCancellations($event);
 
+    $v8Before = ShiftBookingRecorder::snapshot($event->id);
+
     DB::transaction(function () use ($event, $importedRows, $validated, $cancellationSnapshot) {
         $dailyGuards = collect($event->daily_guards ?? [])
             ->mapWithKeys(fn ($count, $date) => [$date => (int) $count]);
@@ -1988,6 +2016,8 @@ public function importAdditionalDays(Request $request, Event $event)
 
         $this->restoreCancellations($event, $cancellationSnapshot);
     });
+
+    ShiftBookingRecorder::record($event, $v8Before, 'import');
 
     Audit::log(
         'additional_days_imported',
@@ -2201,6 +2231,8 @@ private function syncImportedSlotShift(Event $event, string $date, int $slotNo, 
             ])->withInput();
         }
 
+        $v8Before = ShiftBookingRecorder::snapshot($event->id);
+
         DB::transaction(function () use ($event, $validated, $rangeDays, $newCountFor) {
             $event->update([
                 'event_name'     => $validated['event_name'],
@@ -2289,6 +2321,9 @@ private function syncImportedSlotShift(Event $event, string $date, int $slotNo, 
                 }
             }
         });
+
+        // V8-P1: Edit Event can prune rows when a day count is lowered.
+        ShiftBookingRecorder::record($event, $v8Before, 'event_edit');
 
         return $request->redirect_to === 'guards'
             ? redirect()->route('events.guards', $event)

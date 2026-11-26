@@ -1,0 +1,873 @@
+From 82f881c6d5e71ba623f78f42daae1f75e8c1a36d Mon Sep 17 00:00:00 2001
+From: WREDD <dev@wredd.com>
+Date: Thu, 26 Nov 2026 18:38:08 +0500
+Subject: [PATCH] V8-P2: pending admin tasks (create/assign, complete with
+ note, pass on with reason)
+
+---
+ app/Http/Controllers/AdminTaskController.php  | 185 ++++++++++++++
+ app/Http/Controllers/HomeController.php       |  58 ++++-
+ app/Models/AdminTask.php                      | 100 ++++++++
+ app/Models/AdminTaskEvent.php                 |  61 +++++
+ app/Providers/AuthServiceProvider.php         |  12 +
+ ..._11_26_110000_create_admin_task_tables.php |  75 ++++++
+ resources/views/home.blade.php                |   7 +
+ .../views/partials/admin-tasks.blade.php      | 233 ++++++++++++++++++
+ routes/web.php                                |  28 +++
+ 9 files changed, 757 insertions(+), 2 deletions(-)
+ create mode 100644 app/Http/Controllers/AdminTaskController.php
+ create mode 100644 app/Models/AdminTask.php
+ create mode 100644 app/Models/AdminTaskEvent.php
+ create mode 100644 database/migrations/2026_11_26_110000_create_admin_task_tables.php
+ create mode 100644 resources/views/partials/admin-tasks.blade.php
+
+diff --git a/app/Http/Controllers/AdminTaskController.php b/app/Http/Controllers/AdminTaskController.php
+new file mode 100644
+index 0000000..8481016
+--- /dev/null
++++ b/app/Http/Controllers/AdminTaskController.php
+@@ -0,0 +1,185 @@
++<?php
++
++namespace App\Http\Controllers;
++
++use App\Models\AdminTask;
++use App\Models\AdminTaskEvent;
++use App\Support\Audit;
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\DB;
++
++/**
++ * V8-P2: pending admin tasks.
++ *
++ * Create and assign: Admin + Super Admin (gate manage-admin-tasks).
++ * Complete: requires a note. Pass on: requires a target admin and a reason.
++ * Reopen / edit / delete: Super Admin only (route middleware).
++ *
++ * Every action is written to admin_task_events, which is what the weekly
++ * performance report counts.
++ */
++class AdminTaskController extends Controller
++{
++    public function store(Request $request)
++    {
++        $data = $request->validate([
++            'body'                => 'required|string|max:2000',
++            'assigned_to_user_id' => 'required|integer|exists:users,id',
++        ]);
++
++        if (!AdminTask::isAssignable((int) $data['assigned_to_user_id'])) {
++            return back()->with('error', 'Not saved: a task can only be assigned to an Admin or Super Admin.');
++        }
++
++        $task = DB::transaction(function () use ($data) {
++            $task = AdminTask::create([
++                'body'                => trim($data['body']),
++                'assigned_to_user_id' => (int) $data['assigned_to_user_id'],
++                'created_by_user_id'  => auth()->id(),
++                'status'              => AdminTask::PENDING,
++            ]);
++
++            AdminTaskEvent::record($task->id, 'created', null, (int) $data['assigned_to_user_id']);
++
++            return $task;
++        });
++
++        Audit::log('admin_task_created', AdminTask::class, (int) $task->id, null, $task->toArray(), $request);
++
++        return back()->with('success', 'Task created and assigned to ' . ($task->assignee?->name ?? 'the admin') . '.');
++    }
++
++    public function complete(Request $request, AdminTask $adminTask)
++    {
++        $data = $request->validate([
++            'completion_note' => 'required|string|max:2000',
++        ]);
++
++        if (!$adminTask->isPending()) {
++            return back()->with('error', 'That task is already completed.');
++        }
++
++        $old = $adminTask->toArray();
++
++        DB::transaction(function () use ($adminTask, $data) {
++            $adminTask->update([
++                'status'               => AdminTask::COMPLETED,
++                'completion_note'      => trim($data['completion_note']),
++                'completed_by_user_id' => auth()->id(),
++                'completed_at'         => now(),
++            ]);
++
++            AdminTaskEvent::record($adminTask->id, 'completed', trim($data['completion_note']));
++        });
++
++        Audit::log('admin_task_completed', AdminTask::class, (int) $adminTask->id, $old, $adminTask->fresh()->toArray(), $request);
++
++        return back()->with('success', 'Task completed.');
++    }
++
++    public function passOn(Request $request, AdminTask $adminTask)
++    {
++        $data = $request->validate([
++            'to_user_id' => 'required|integer|exists:users,id',
++            'reason'     => 'required|string|max:2000',
++        ]);
++
++        $to = (int) $data['to_user_id'];
++
++        if (!$adminTask->isPending()) {
++            return back()->with('error', 'That task is completed — it cannot be passed on.');
++        }
++
++        if (!AdminTask::isAssignable($to)) {
++            return back()->with('error', 'Not passed on: a task can only be assigned to an Admin or Super Admin.');
++        }
++
++        if ($to === (int) $adminTask->assigned_to_user_id) {
++            return back()->with('error', 'Not passed on: that task is already assigned to that person.');
++        }
++
++        $old = $adminTask->toArray();
++
++        DB::transaction(function () use ($adminTask, $to, $data) {
++            AdminTaskEvent::record($adminTask->id, 'passed_on', trim($data['reason']), $to);
++
++            $adminTask->update(['assigned_to_user_id' => $to]);
++        });
++
++        Audit::log('admin_task_passed_on', AdminTask::class, (int) $adminTask->id, $old, $adminTask->fresh()->toArray(), $request);
++
++        return back()->with('success', 'Task passed on to ' . ($adminTask->fresh()->assignee?->name ?? 'the admin') . '.');
++    }
++
++    /** Super Admin only (route middleware). Back to pending; completions stay on the log. */
++    public function reopen(Request $request, AdminTask $adminTask)
++    {
++        if ($adminTask->isPending()) {
++            return back()->with('error', 'That task is already pending.');
++        }
++
++        $old = $adminTask->toArray();
++
++        DB::transaction(function () use ($adminTask) {
++            $adminTask->update([
++                'status'              => AdminTask::PENDING,
++                'reopened_by_user_id' => auth()->id(),
++                'reopened_at'         => now(),
++            ]);
++
++            AdminTaskEvent::record($adminTask->id, 'reopened');
++        });
++
++        Audit::log('admin_task_reopened', AdminTask::class, (int) $adminTask->id, $old, $adminTask->fresh()->toArray(), $request);
++
++        return back()->with('success', 'Task reopened — it is pending again.');
++    }
++
++    /** Super Admin only (route middleware). */
++    public function update(Request $request, AdminTask $adminTask)
++    {
++        $data = $request->validate([
++            'body'                => 'required|string|max:2000',
++            'assigned_to_user_id' => 'required|integer|exists:users,id',
++        ]);
++
++        if (!AdminTask::isAssignable((int) $data['assigned_to_user_id'])) {
++            return back()->with('error', 'Not saved: a task can only be assigned to an Admin or Super Admin.');
++        }
++
++        $old = $adminTask->toArray();
++
++        DB::transaction(function () use ($adminTask, $data) {
++            $movedTo = (int) $data['assigned_to_user_id'] !== (int) $adminTask->assigned_to_user_id
++                ? (int) $data['assigned_to_user_id']
++                : null;
++
++            $adminTask->update([
++                'body'                => trim($data['body']),
++                'assigned_to_user_id' => (int) $data['assigned_to_user_id'],
++            ]);
++
++            AdminTaskEvent::record($adminTask->id, 'edited', null, $movedTo);
++        });
++
++        Audit::log('admin_task_edited', AdminTask::class, (int) $adminTask->id, $old, $adminTask->fresh()->toArray(), $request);
++
++        return back()->with('success', 'Task updated.');
++    }
++
++    /** Super Admin only (route middleware). The event log row survives. */
++    public function destroy(Request $request, AdminTask $adminTask)
++    {
++        $old = $adminTask->toArray();
++        $id  = (int) $adminTask->id;
++
++        DB::transaction(function () use ($adminTask, $id) {
++            AdminTaskEvent::record($id, 'deleted');
++            $adminTask->delete();
++        });
++
++        Audit::log('admin_task_deleted', AdminTask::class, $id, $old, null, $request);
++
++        return back()->with('success', 'Task deleted.');
++    }
++}
+diff --git a/app/Http/Controllers/HomeController.php b/app/Http/Controllers/HomeController.php
+index 3928baf..6e66138 100644
+--- a/app/Http/Controllers/HomeController.php
++++ b/app/Http/Controllers/HomeController.php
+@@ -2,6 +2,7 @@
+ 
+ namespace App\Http\Controllers;
+ 
++use App\Models\AdminTask;
+ use App\Models\EventShift;
+ use Illuminate\Http\Request;
+ 
+@@ -110,7 +111,7 @@ public function index(Request $request)
+             'events'      => $evs->values()->all(),
+         ])->sortBy(fn ($c) => mb_strtolower($c['name']))->values();
+ 
+-        return view('home', [
++        return view('home', array_merge($this->adminDesk($request), [
+             'group'   => $group,
+             'from'    => $from,
+             'to'      => $to,
+@@ -122,7 +123,60 @@ public function index(Request $request)
+                 'guards' => $shifts->pluck('guard_id')->unique()->count(),
+                 'events' => $events->count(),
+             ],
+-        ]);
++        ]));
++    }
++
++    /**
++     * V8-P2: the admin desk blocks on the homepage — pending tasks.
++     * Admin + Super Admin only; every other role gets an empty set and the
++     * blocks are not rendered.
++     */
++    private function adminDesk(Request $request): array
++    {
++        $user = $request->user();
++        $off  = [
++            'showAdminDesk'      => false,
++            'myTasks'            => collect(),
++            'allTasks'           => collect(),
++            'assignableAdmins'   => collect(),
++            'showCompletedTasks' => false,
++            'taskFilterUser'     => null,
++        ];
++
++        if (!$user || !$user->can('manage-admin-tasks')) {
++            return $off;
++        }
++
++        $isSuper        = $user->hasRole('Super Admin');
++        $showCompleted  = $isSuper && $request->input('tasks_completed') === '1';
++        $taskFilterUser = $isSuper && $request->filled('tasks_user') ? (int) $request->input('tasks_user') : null;
++
++        $myTasks = AdminTask::query()
++            ->with(['creator:id,name', 'assignee:id,name'])
++            ->pending()
++            ->where('assigned_to_user_id', $user->id)
++            ->orderBy('created_at')
++            ->get();
++
++        $all = AdminTask::query()
++            ->with(['creator:id,name', 'assignee:id,name', 'completer:id,name'])
++            ->when($showCompleted,
++                fn ($q) => $q->where('status', AdminTask::COMPLETED),
++                fn ($q) => $q->pending()
++            )
++            ->when($taskFilterUser, fn ($q) => $q->where('assigned_to_user_id', $taskFilterUser))
++            ->orderByDesc('id')
++            ->limit(200)
++            ->get();
++
++        return [
++            'showAdminDesk'      => true,
++            'myTasks'            => $myTasks,
++            'allTasks'           => $all,
++            'assignableAdmins'   => AdminTask::assignableUsers(),
++            'showCompletedTasks' => $showCompleted,
++            'taskFilterUser'     => $taskFilterUser,
++        ];
+     }
+ 
+     /** Identical to ExecutiveController::shiftNetHours so both pages agree. */
+diff --git a/app/Models/AdminTask.php b/app/Models/AdminTask.php
+new file mode 100644
+index 0000000..2e71ea4
+--- /dev/null
++++ b/app/Models/AdminTask.php
+@@ -0,0 +1,100 @@
++<?php
++
++namespace App\Models;
++
++use Illuminate\Database\Eloquent\Model;
++use Illuminate\Database\Eloquent\Relations\BelongsTo;
++use Illuminate\Database\Eloquent\Relations\HasMany;
++use Illuminate\Support\Collection;
++
++/**
++ * V8-P2: a piece of unfinished admin work. Always has an admin on it.
++ *
++ * A pending task blocks its holder from submitting a shift handoff
++ * (V8 decision C15) — they must complete it or pass it on first.
++ */
++class AdminTask extends Model
++{
++    protected $table = 'admin_tasks';
++
++    public const PENDING   = 'pending';
++    public const COMPLETED = 'completed';
++
++    protected $fillable = [
++        'body',
++        'assigned_to_user_id',
++        'created_by_user_id',
++        'status',
++        'completion_note',
++        'completed_by_user_id',
++        'completed_at',
++        'reopened_by_user_id',
++        'reopened_at',
++    ];
++
++    protected $casts = [
++        'completed_at' => 'datetime',
++        'reopened_at'  => 'datetime',
++    ];
++
++    public function assignee(): BelongsTo
++    {
++        return $this->belongsTo(User::class, 'assigned_to_user_id');
++    }
++
++    public function creator(): BelongsTo
++    {
++        return $this->belongsTo(User::class, 'created_by_user_id');
++    }
++
++    public function completer(): BelongsTo
++    {
++        return $this->belongsTo(User::class, 'completed_by_user_id');
++    }
++
++    public function events(): HasMany
++    {
++        return $this->hasMany(AdminTaskEvent::class, 'task_id')->orderBy('id');
++    }
++
++    public function scopePending($query)
++    {
++        return $query->where('status', self::PENDING);
++    }
++
++    public function isPending(): bool
++    {
++        return $this->status === self::PENDING;
++    }
++
++    /** Does this user currently hold anything unfinished? (handoff block) */
++    public static function pendingCountFor(int $userId): int
++    {
++        return (int) static::query()
++            ->where('assigned_to_user_id', $userId)
++            ->where('status', self::PENDING)
++            ->count();
++    }
++
++    /**
++     * Who a task may be assigned to: Admin + Super Admin only
++     * (V8 decision B8).
++     *
++     * @return Collection<int,User>
++     */
++    public static function assignableUsers(): Collection
++    {
++        return User::query()
++            ->orderBy('name')
++            ->get(['id', 'name'])
++            ->filter(fn (User $u) => $u->hasAnyRole(['Admin', 'Super Admin']))
++            ->values();
++    }
++
++    public static function isAssignable(int $userId): bool
++    {
++        $user = User::find($userId);
++
++        return $user !== null && $user->hasAnyRole(['Admin', 'Super Admin']);
++    }
++}
+diff --git a/app/Models/AdminTaskEvent.php b/app/Models/AdminTaskEvent.php
+new file mode 100644
+index 0000000..28d3978
+--- /dev/null
++++ b/app/Models/AdminTaskEvent.php
+@@ -0,0 +1,61 @@
++<?php
++
++namespace App\Models;
++
++use Illuminate\Database\Eloquent\Model;
++use Illuminate\Database\Eloquent\Relations\BelongsTo;
++
++/**
++ * V8-P2: append-only activity on an admin task. The weekly performance
++ * report counts these rows, never the task's current state, so completions
++ * and hand-overs stay counted in the week they happened.
++ */
++class AdminTaskEvent extends Model
++{
++    protected $table = 'admin_task_events';
++
++    public $timestamps = false;
++
++    protected $fillable = [
++        'task_id', 'action', 'note', 'to_user_id', 'user_id', 'user_name', 'created_at',
++    ];
++
++    protected $casts = [
++        'created_at' => 'datetime',
++    ];
++
++    public function task(): BelongsTo
++    {
++        return $this->belongsTo(AdminTask::class, 'task_id');
++    }
++
++    public function user(): BelongsTo
++    {
++        return $this->belongsTo(User::class, 'user_id');
++    }
++
++    public function toUser(): BelongsTo
++    {
++        return $this->belongsTo(User::class, 'to_user_id');
++    }
++
++    /** Record an action. Never throws: logging must not break the action. */
++    public static function record(int $taskId, string $action, ?string $note = null, ?int $toUserId = null): void
++    {
++        try {
++            $user = auth()->user();
++
++            static::create([
++                'task_id'    => $taskId,
++                'action'     => $action,
++                'note'       => $note,
++                'to_user_id' => $toUserId,
++                'user_id'    => $user?->id,
++                'user_name'  => $user ? mb_substr((string) $user->name, 0, 255) : null,
++                'created_at' => now(),
++            ]);
++        } catch (\Throwable $e) {
++            \Illuminate\Support\Facades\Log::warning('AdminTaskEvent::record failed: ' . $e->getMessage());
++        }
++    }
++}
+diff --git a/app/Providers/AuthServiceProvider.php b/app/Providers/AuthServiceProvider.php
+index 7e1ec54..436c82b 100644
+--- a/app/Providers/AuthServiceProvider.php
++++ b/app/Providers/AuthServiceProvider.php
+@@ -110,6 +110,18 @@ public function boot(): void
+             return $user->hasAnyRole(['Accountant', 'Admin']);
+         });
+ 
++        /**
++         * ---------------------------------------------------------
++         * ADMIN DESK (V8)
++         * ---------------------------------------------------------
++         * Pending tasks and shift handoffs: the people who actually
++         * run the shift rota. Admin here, Super Admin via the bypass
++         * above. Accountant and Moderator are deliberately excluded.
++         */
++        Gate::define('manage-admin-tasks', function ($user) {
++            return $user->hasRole('Admin');
++        });
++
+         /**
+          * ---------------------------------------------------------
+          * EXECUTIVE HOMEPAGE
+diff --git a/database/migrations/2026_11_26_110000_create_admin_task_tables.php b/database/migrations/2026_11_26_110000_create_admin_task_tables.php
+new file mode 100644
+index 0000000..0f8e0bb
+--- /dev/null
++++ b/database/migrations/2026_11_26_110000_create_admin_task_tables.php
+@@ -0,0 +1,75 @@
++<?php
++
++use Illuminate\Database\Migrations\Migration;
++use Illuminate\Database\Schema\Blueprint;
++use Illuminate\Support\Facades\Schema;
++
++/**
++ * V8-P2: pending tasks carried across admin shifts.
++ *
++ * admin_tasks holds current state; admin_task_events is an append-only
++ * activity log. The log is what the weekly performance report counts, so a
++ * task that is completed, reopened by Super Admin and completed again keeps
++ * both completions on the record instead of overwriting the first.
++ *
++ * No foreign keys on user columns: a deleted user must not take the history
++ * of their work with them.
++ */
++return new class extends Migration
++{
++    public function up(): void
++    {
++        Schema::create('admin_tasks', function (Blueprint $table) {
++            $table->id();
++            $table->text('body');
++
++            $table->unsignedBigInteger('assigned_to_user_id');
++            $table->unsignedBigInteger('created_by_user_id')->nullable();
++
++            // pending | completed
++            $table->string('status', 12)->default('pending');
++
++            $table->text('completion_note')->nullable();
++            $table->unsignedBigInteger('completed_by_user_id')->nullable();
++            $table->timestamp('completed_at')->nullable();
++
++            $table->unsignedBigInteger('reopened_by_user_id')->nullable();
++            $table->timestamp('reopened_at')->nullable();
++
++            $table->timestamps();
++
++            $table->index(['assigned_to_user_id', 'status'], 'at_assignee_status_idx');
++            $table->index('status', 'at_status_idx');
++            $table->index('created_at', 'at_created_idx');
++        });
++
++        Schema::create('admin_task_events', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('task_id');
++
++            // created | completed | passed_on | reopened | edited | deleted
++            $table->string('action', 16);
++            $table->text('note')->nullable();
++
++            // passed_on / created: who it landed on.
++            $table->unsignedBigInteger('to_user_id')->nullable();
++
++            // Who did it.
++            $table->unsignedBigInteger('user_id')->nullable();
++            $table->string('user_name', 255)->nullable();
++
++            $table->timestamp('created_at')->nullable();
++
++            $table->index(['user_id', 'created_at'], 'ate_user_created_idx');
++            $table->index(['to_user_id', 'created_at'], 'ate_to_user_created_idx');
++            $table->index(['task_id', 'id'], 'ate_task_idx');
++            $table->index(['action', 'created_at'], 'ate_action_created_idx');
++        });
++    }
++
++    public function down(): void
++    {
++        Schema::dropIfExists('admin_task_events');
++        Schema::dropIfExists('admin_tasks');
++    }
++};
+diff --git a/resources/views/home.blade.php b/resources/views/home.blade.php
+index 69c68ef..f856952 100644
+--- a/resources/views/home.blade.php
++++ b/resources/views/home.blade.php
+@@ -3,6 +3,13 @@
+ @section('title', 'Home')
+ 
+ @section('content')
++<div class="max-w-7xl mx-auto mt-6 space-y-6">
++    {{-- V8: admin desk (Admin + Super Admin only) --}}
++    @if($showAdminDesk)
++        @include('partials.admin-tasks')
++    @endif
++</div>
++
+ {{-- V6-P3: company-wide hours assigned to guards, 1st of this month to today. No finance. --}}
+ <div class="max-w-7xl mx-auto mt-6 space-y-6">
+     <div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+diff --git a/resources/views/partials/admin-tasks.blade.php b/resources/views/partials/admin-tasks.blade.php
+new file mode 100644
+index 0000000..cae0ab8
+--- /dev/null
++++ b/resources/views/partials/admin-tasks.blade.php
+@@ -0,0 +1,233 @@
++{{--
++  V8-P2: pending admin tasks on the homepage.
++
++  Every task always has an admin on it. A pending task blocks its holder
++  from submitting a shift handoff, so "Pass on" is the way out when they
++  cannot finish it before they leave.
++
++  Shown to Admin + Super Admin only (gate manage-admin-tasks).
++  Super Admin additionally gets: filter by admin, completed view,
++  reopen / edit / delete.
++--}}
++@php
++    $isSuper = auth()->user()->hasRole('Super Admin');
++@endphp
++
++<div class="space-y-3">
++    <div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
++        <div>
++            <h2 class="text-xl font-semibold text-gray-900">Pending tasks</h2>
++            <p class="text-sm text-gray-500">
++                Work that has to carry on after your shift. Every task is held by one admin.
++                You cannot submit a handoff while you are still holding one.
++            </p>
++        </div>
++
++        <details class="gms-home">
++            <summary class="cursor-pointer select-none rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800">
++                New task
++            </summary>
++            <form method="POST" action="{{ route('admin-tasks.store') }}"
++                  class="mt-3 w-full rounded-xl border border-gray-200 bg-white p-4 md:w-80">
++                @csrf
++                <label class="block text-xs font-medium uppercase tracking-wide text-gray-500">Task</label>
++                <textarea name="body" rows="3" required maxlength="2000"
++                          class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
++                          placeholder="What needs doing"></textarea>
++
++                <label class="mt-3 block text-xs font-medium uppercase tracking-wide text-gray-500">Assign to</label>
++                <select name="assigned_to_user_id" required
++                        class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm">
++                    @foreach($assignableAdmins as $admin)
++                        <option value="{{ $admin->id }}" @selected((int) $admin->id === (int) auth()->id())>{{ $admin->name }}</option>
++                    @endforeach
++                </select>
++
++                <button type="submit"
++                        class="mt-3 w-full rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800">
++                    Create task
++                </button>
++            </form>
++        </details>
++    </div>
++
++    {{-- ---------------------------------------------------------------- --}}
++    {{-- Mine                                                             --}}
++    {{-- ---------------------------------------------------------------- --}}
++    <div class="overflow-hidden rounded-xl border {{ $myTasks->count() ? 'border-amber-300' : 'border-gray-200' }} bg-white">
++        <div class="border-b {{ $myTasks->count() ? 'bg-amber-50' : 'bg-gray-50' }} px-4 py-2 text-xs font-semibold uppercase tracking-wide {{ $myTasks->count() ? 'text-amber-800' : 'text-gray-500' }}">
++            Mine — {{ $myTasks->count() }} {{ \Illuminate\Support\Str::plural('task', $myTasks->count()) }}
++            @if($myTasks->count())
++                · handoff blocked until these are cleared
++            @endif
++        </div>
++
++        @forelse($myTasks as $task)
++            <div class="border-b px-4 py-3">
++                <div class="whitespace-pre-line text-sm text-gray-900">{{ $task->body }}</div>
++                <div class="mt-1 text-xs text-gray-500">
++                    From {{ $task->creator?->name ?? 'unknown' }} ·
++                    {{ \Carbon\Carbon::parse($task->created_at)->timezone('Europe/London')->format('D j M, H:i') }}
++                    @if($task->reopened_at)
++                        · reopened {{ \Carbon\Carbon::parse($task->reopened_at)->timezone('Europe/London')->format('j M, H:i') }}
++                    @endif
++                </div>
++
++                <div class="mt-2 flex flex-wrap gap-2">
++                    {{-- Complete: note required --}}
++                    <details class="gms-home">
++                        <summary class="cursor-pointer select-none rounded-lg border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
++                            Complete
++                        </summary>
++                        <form method="POST" action="{{ route('admin-tasks.complete', $task) }}" class="mt-2">
++                            @csrf
++                            <textarea name="completion_note" rows="2" required maxlength="2000"
++                                      class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm md:w-80"
++                                      placeholder="What was done (required)"></textarea>
++                            <button type="submit"
++                                    class="mt-2 rounded-lg bg-gray-900 px-3 py-1 text-xs font-medium text-white hover:bg-gray-800">
++                                Mark complete
++                            </button>
++                        </form>
++                    </details>
++
++                    {{-- Pass on: target + reason required --}}
++                    <details class="gms-home">
++                        <summary class="cursor-pointer select-none rounded-lg border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
++                            Pass on
++                        </summary>
++                        <form method="POST" action="{{ route('admin-tasks.passOn', $task) }}" class="mt-2">
++                            @csrf
++                            <select name="to_user_id" required
++                                    class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm md:w-80">
++                                @foreach($assignableAdmins as $admin)
++                                    @if((int) $admin->id !== (int) $task->assigned_to_user_id)
++                                        <option value="{{ $admin->id }}">{{ $admin->name }}</option>
++                                    @endif
++                                @endforeach
++                            </select>
++                            <textarea name="reason" rows="2" required maxlength="2000"
++                                      class="mt-2 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm md:w-80"
++                                      placeholder="Why it is being passed on (required)"></textarea>
++                            <button type="submit"
++                                    class="mt-2 rounded-lg bg-gray-900 px-3 py-1 text-xs font-medium text-white hover:bg-gray-800">
++                                Pass on
++                            </button>
++                        </form>
++                    </details>
++                </div>
++            </div>
++        @empty
++            <div class="px-4 py-6 text-center text-sm text-gray-500">
++                Nothing on you. You are clear to hand off.
++            </div>
++        @endforelse
++    </div>
++
++    {{-- ---------------------------------------------------------------- --}}
++    {{-- Everyone                                                         --}}
++    {{-- ---------------------------------------------------------------- --}}
++    <div class="overflow-hidden rounded-xl border border-gray-200 bg-white">
++        <div class="flex flex-col gap-2 border-b bg-gray-50 px-4 py-2 md:flex-row md:items-center md:justify-between">
++            <div class="text-xs font-semibold uppercase tracking-wide text-gray-500">
++                {{ $showCompletedTasks ? 'Completed tasks' : 'All pending tasks' }} — {{ $allTasks->count() }}
++            </div>
++
++            @if($isSuper)
++                <form method="GET" action="{{ route('home') }}" class="flex flex-wrap items-center gap-2">
++                    <input type="hidden" name="group" value="{{ $group }}">
++                    <select name="tasks_user" class="rounded-lg border border-gray-300 px-2 py-1 text-xs">
++                        <option value="">All admins</option>
++                        @foreach($assignableAdmins as $admin)
++                            <option value="{{ $admin->id }}" @selected((int) $taskFilterUser === (int) $admin->id)>{{ $admin->name }}</option>
++                        @endforeach
++                    </select>
++                    <select name="tasks_completed" class="rounded-lg border border-gray-300 px-2 py-1 text-xs">
++                        <option value="0" @selected(!$showCompletedTasks)>Pending</option>
++                        <option value="1" @selected($showCompletedTasks)>Completed</option>
++                    </select>
++                    <button type="submit"
++                            class="rounded-lg border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
++                        Apply
++                    </button>
++                </form>
++            @endif
++        </div>
++
++        <div class="overflow-x-auto">
++            @forelse($allTasks as $task)
++                <div class="border-b px-4 py-3">
++                    <div class="flex flex-wrap items-start justify-between gap-2">
++                        <div>
++                            <div class="whitespace-pre-line text-sm text-gray-900">{{ $task->body }}</div>
++                            <div class="mt-1 text-xs text-gray-500">
++                                Held by <span class="font-medium text-gray-700">{{ $task->assignee?->name ?? ('User #' . $task->assigned_to_user_id) }}</span>
++                                · created by {{ $task->creator?->name ?? 'unknown' }}
++                                {{ \Carbon\Carbon::parse($task->created_at)->timezone('Europe/London')->format('j M, H:i') }}
++                                @if($task->status === \App\Models\AdminTask::COMPLETED)
++                                    · completed by {{ $task->completer?->name ?? 'unknown' }}
++                                    {{ \Carbon\Carbon::parse($task->completed_at)->timezone('Europe/London')->format('j M, H:i') }}
++                                @endif
++                            </div>
++                            @if($task->status === \App\Models\AdminTask::COMPLETED && $task->completion_note)
++                                <div class="mt-1 whitespace-pre-line rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
++                                    {{ $task->completion_note }}
++                                </div>
++                            @endif
++                        </div>
++
++                        @if($isSuper)
++                            <div class="flex flex-wrap gap-2">
++                                @if($task->status === \App\Models\AdminTask::COMPLETED)
++                                    <form method="POST" action="{{ route('admin-tasks.reopen', $task) }}">
++                                        @csrf
++                                        <button type="submit"
++                                                class="rounded-lg border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
++                                            Reopen
++                                        </button>
++                                    </form>
++                                @endif
++
++                                <details class="gms-home">
++                                    <summary class="cursor-pointer select-none rounded-lg border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">
++                                        Edit
++                                    </summary>
++                                    <form method="POST" action="{{ route('admin-tasks.update', $task) }}" class="mt-2">
++                                        @csrf
++                                        @method('PUT')
++                                        <textarea name="body" rows="2" required maxlength="2000"
++                                                  class="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm md:w-80">{{ $task->body }}</textarea>
++                                        <select name="assigned_to_user_id" required
++                                                class="mt-2 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm md:w-80">
++                                            @foreach($assignableAdmins as $admin)
++                                                <option value="{{ $admin->id }}" @selected((int) $admin->id === (int) $task->assigned_to_user_id)>{{ $admin->name }}</option>
++                                            @endforeach
++                                        </select>
++                                        <button type="submit"
++                                                class="mt-2 rounded-lg bg-gray-900 px-3 py-1 text-xs font-medium text-white hover:bg-gray-800">
++                                            Save
++                                        </button>
++                                    </form>
++                                </details>
++
++                                <form method="POST" action="{{ route('admin-tasks.destroy', $task) }}"
++                                      onsubmit="return confirm('Delete this task permanently? The activity log keeps a record.');">
++                                    @csrf
++                                    @method('DELETE')
++                                    <button type="submit"
++                                            class="rounded-lg border border-red-300 px-3 py-1 text-xs font-medium text-red-700 hover:bg-gray-50">
++                                        Delete
++                                    </button>
++                                </form>
++                            </div>
++                        @endif
++                    </div>
++                </div>
++            @empty
++                <div class="px-4 py-6 text-center text-sm text-gray-500">
++                    {{ $showCompletedTasks ? 'No completed tasks.' : 'No pending tasks anywhere. Everything is clear.' }}
++                </div>
++            @endforelse
++        </div>
++    </div>
++</div>
+diff --git a/routes/web.php b/routes/web.php
+index 36e7aa1..08144db 100644
+--- a/routes/web.php
++++ b/routes/web.php
+@@ -48,6 +48,34 @@
+     // V6-P3: homepage = company-wide hours this month (all roles; no finance).
+     Route::get('/home', [\App\Http\Controllers\HomeController::class, 'index'])->name('home');
+ 
++    /*
++    |--------------------------------------------------------------------------
++    | V8-P2: Admin pending tasks. Create / complete / pass on: Admin +
++    | Super Admin. Reopen / edit / delete: Super Admin only.
++    |--------------------------------------------------------------------------
++    */
++    Route::middleware('can:manage-admin-tasks')
++        ->prefix('admin-tasks')
++        ->name('admin-tasks.')
++        ->group(function () {
++            Route::post('/', [\App\Http\Controllers\AdminTaskController::class, 'store'])->name('store');
++
++            Route::post('/{adminTask}/complete', [\App\Http\Controllers\AdminTaskController::class, 'complete'])
++                ->whereNumber('adminTask')->name('complete');
++
++            Route::post('/{adminTask}/pass-on', [\App\Http\Controllers\AdminTaskController::class, 'passOn'])
++                ->whereNumber('adminTask')->name('passOn');
++
++            Route::post('/{adminTask}/reopen', [\App\Http\Controllers\AdminTaskController::class, 'reopen'])
++                ->whereNumber('adminTask')->middleware('role:Super Admin')->name('reopen');
++
++            Route::put('/{adminTask}', [\App\Http\Controllers\AdminTaskController::class, 'update'])
++                ->whereNumber('adminTask')->middleware('role:Super Admin')->name('update');
++
++            Route::delete('/{adminTask}', [\App\Http\Controllers\AdminTaskController::class, 'destroy'])
++                ->whereNumber('adminTask')->middleware('role:Super Admin')->name('destroy');
++        });
++
+     /*
+     |--------------------------------------------------------------------------
+     | Logout
+-- 
+2.43.0
+

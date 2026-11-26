@@ -23,6 +23,10 @@ class AppNotification extends Model
         if ($user->can('shifts.assign')) {
             $tags[] = 'ops';
         }
+        // V8-P3: the shift-rota admins. 'finance' would also hit Accountant.
+        if ($user->hasAnyRole(['Super Admin', 'Admin'])) {
+            $tags[] = 'admins';
+        }
         return $tags;
     }
 

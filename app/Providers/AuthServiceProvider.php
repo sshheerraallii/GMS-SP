@@ -112,6 +112,18 @@ class AuthServiceProvider extends ServiceProvider
 
         /**
          * ---------------------------------------------------------
+         * ADMIN DESK (V8)
+         * ---------------------------------------------------------
+         * Pending tasks and shift handoffs: the people who actually
+         * run the shift rota. Admin here, Super Admin via the bypass
+         * above. Accountant and Moderator are deliberately excluded.
+         */
+        Gate::define('manage-admin-tasks', function ($user) {
+            return $user->hasRole('Admin');
+        });
+
+        /**
+         * ---------------------------------------------------------
          * EXECUTIVE HOMEPAGE
          * ---------------------------------------------------------
          * Super Admin only (passes via the bypass above; all other

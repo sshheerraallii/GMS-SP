@@ -2,7 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AdminHandoff;
+use App\Models\AdminTask;
 use App\Models\EventShift;
+use App\Services\AdminPerformanceReport;
 use Illuminate\Http\Request;
 
 /**
@@ -110,7 +113,7 @@ class HomeController extends Controller
             'events'      => $evs->values()->all(),
         ])->sortBy(fn ($c) => mb_strtolower($c['name']))->values();
 
-        return view('home', [
+        return view('home', array_merge($this->adminDesk($request), [
             'group'   => $group,
             'from'    => $from,
             'to'      => $to,
@@ -122,7 +125,105 @@ class HomeController extends Controller
                 'guards' => $shifts->pluck('guard_id')->unique()->count(),
                 'events' => $events->count(),
             ],
-        ]);
+        ]));
+    }
+
+    /**
+     * V8-P2: the admin desk blocks on the homepage — pending tasks.
+     * Admin + Super Admin only; every other role gets an empty set and the
+     * blocks are not rendered.
+     */
+    private function adminDesk(Request $request): array
+    {
+        $user = $request->user();
+        $off  = [
+            'showAdminDesk'      => false,
+            'myTasks'            => collect(),
+            'allTasks'           => collect(),
+            'assignableAdmins'   => collect(),
+            'showCompletedTasks' => false,
+            'taskFilterUser'     => null,
+            'recentHandoffs'     => collect(),
+            'handoffBlocked'     => 0,
+            'handoffPreview'     => null,
+            'myWeek'             => null,
+            'myWeekRow'          => null,
+            'myWeekBookings'     => collect(),
+        ];
+
+        if (!$user || !$user->can('manage-admin-tasks')) {
+            return $off;
+        }
+
+        $isSuper        = $user->hasRole('Super Admin');
+        $showCompleted  = $isSuper && $request->input('tasks_completed') === '1';
+        $taskFilterUser = $isSuper && $request->filled('tasks_user') ? (int) $request->input('tasks_user') : null;
+
+        $myTasks = AdminTask::query()
+            ->with(['creator:id,name', 'assignee:id,name'])
+            ->pending()
+            ->where('assigned_to_user_id', $user->id)
+            ->orderBy('created_at')
+            ->get();
+
+        $all = AdminTask::query()
+            ->with(['creator:id,name', 'assignee:id,name', 'completer:id,name'])
+            ->when($showCompleted,
+                fn ($q) => $q->where('status', AdminTask::COMPLETED),
+                fn ($q) => $q->pending()
+            )
+            ->when($taskFilterUser, fn ($q) => $q->where('assigned_to_user_id', $taskFilterUser))
+            ->orderByDesc('id')
+            ->limit(200)
+            ->get();
+
+        // V8-P3: the last 24h of handoffs, newest first, everybody's.
+        $recentHandoffs = AdminHandoff::query()
+            ->with('user:id,name')
+            ->where('created_at', '>=', now()->subDay())
+            ->orderByDesc('id')
+            ->get();
+
+        // What a handoff submitted right now would account for.
+        $window  = AdminHandoff::windowFor((int) $user->id);
+        $totals  = AdminHandoff::bookingTotals((int) $user->id, $window['from'], $window['to']);
+
+        // V8-P4: this admin's own week (same figures as the Super Admin report).
+        $myWeek = AdminPerformanceReport::week($request->input('week'));
+        $myRow  = AdminPerformanceReport::rows($myWeek, (int) $user->id)->first() ?? [
+            'user_id'        => (int) $user->id,
+            'name'           => $user->name,
+            'roles'          => '',
+            'exists'         => true,
+            'hours_booked'   => 0.0,
+            'shifts_booked'  => 0,
+            'tasks_created'  => 0,
+            'tasks_done'     => 0,
+            'tasks_passed'   => 0,
+            'tasks_received' => 0,
+            'handoffs'       => 0,
+        ];
+
+        return [
+            'showAdminDesk'      => true,
+            'myWeek'             => $myWeek,
+            'myWeekRow'          => $myRow,
+            'myWeekBookings'     => AdminPerformanceReport::bookings((int) $user->id, $myWeek),
+            'myTasks'            => $myTasks,
+            'allTasks'           => $all,
+            'assignableAdmins'   => AdminTask::assignableUsers(),
+            'showCompletedTasks' => $showCompleted,
+            'taskFilterUser'     => $taskFilterUser,
+            'recentHandoffs'     => $recentHandoffs,
+            'handoffBlocked'     => $myTasks->count(),
+            'handoffPreview'     => [
+                'from'   => $window['from'],
+                'to'     => $window['to'],
+                'first'  => $window['first'],
+                'shifts' => $totals['shifts'],
+                'hours'  => $totals['hours'],
+            ],
+        ];
     }
 
     /** Identical to ExecutiveController::shiftNetHours so both pages agree. */

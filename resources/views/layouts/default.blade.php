@@ -208,6 +208,18 @@
                     </a>
                 @endcan
 
+                @role('Super Admin')
+                    <a href="{{ route('handoffs.index') }}"
+                       class="{{ $navBase }} {{ request()->routeIs('handoffs.*') ? $active : $idle }}">
+                        Handoffs
+                    </a>
+
+                    <a href="{{ route('reports.adminPerformance.index') }}"
+                       class="{{ $navBase }} {{ request()->routeIs('reports.adminPerformance.*') ? $active : $idle }}">
+                        Admin Staff's Performance Report
+                    </a>
+                @endrole
+
                 @can('users.manage')
                     <a href="{{ route('users.index') }}"
                        class="{{ $navBase }} {{ request()->routeIs('users.*') ? $active : $idle }}">
@@ -305,6 +317,18 @@
                         Executive
                     </a>
                 @endcan
+
+                @role('Super Admin')
+                    <a href="{{ route('handoffs.index') }}"
+                       class="{{ $mBase }} {{ request()->routeIs('handoffs.*') ? $mActive : $mIdle }}">
+                        Handoffs
+                    </a>
+
+                    <a href="{{ route('reports.adminPerformance.index') }}"
+                       class="{{ $mBase }} {{ request()->routeIs('reports.adminPerformance.*') ? $mActive : $mIdle }}">
+                        Admin Staff's Performance Report
+                    </a>
+                @endrole
 
                 @can('users.manage')
                     <a href="{{ route('users.index') }}"
